@@ -711,6 +711,12 @@ Delivered on branch `met-deprefix-gridded`.
     Tracked as an Obsidian project (currently pinned):
     *Implement parametric TC wind-field generator* — this roadmap remains the
     technical index; the project note tracks resumption.
+  - **Consider alongside M1: an "as-applied" evaluator.**
+    `GriddedMetForcing.evaluate(x, y, t)` would reproduce GeoClaw's own
+    handling of gridded fields (interpolation, crop/ramp, shift, scaling,
+    ambient fill). That gives reproducible "forcing at this gauge" without a
+    run. It is checked against the Fortran aux output and is never the oracle.
+    See the open questions in `met_wind_field_generator.md`.
   - **Sibling: see M3** (analytic/idealized forcing) — both add new parametric
     subtypes via the same registration path and share the Python↔Fortran
     field-equivalence verification harness.

@@ -90,6 +90,16 @@ far-field, stationary-storm symmetry, published Chow output).
   netcdf/test dep.)
 - Python↔Fortran equivalence tolerance target (proposed `rtol≈1e-9 / atol≈1e-6`).
 - Timeline / appetite / who owns the kernel numerics.
+- **Evaluate as GeoClaw applies it?** A generator writes gridded fields, but
+  GeoClaw then interpolates them onto the model grid, applies the crop/ramp,
+  the shifts and the scaling, and uses ambient values outside the data. A
+  companion `GriddedMetForcing.evaluate(x, y, t)` that reproduces that path
+  would let a study report the forcing actually applied at a gauge or cell
+  without a run (reproducibility). It would close the loop:
+  generator → file → applied field. It must be checked against the Fortran
+  aux output and never used as the oracle for it (the anti-circularity rule).
+  Raised 2026-11-02 during the interpolation fix
+  (`gridded_met_interp.md`). Natural to scope alongside G1.
 
 ## References
 

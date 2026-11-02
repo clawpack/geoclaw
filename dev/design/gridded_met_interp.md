@@ -184,6 +184,12 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
 | 5 | Announce the regression-data change upstream? | **Yes.** Add a CHANGES/release-notes entry for PR 1 as a behavior change affecting all gridded forcing. |
 | 6 | How much of the ETC "resolution sensitivity" survives? | Out of scope. It is tracked in the ETC project and re-run after PR 1 and PR 2. |
 
+## Follow-ups (out of scope here)
+
+- A Python "as-applied" evaluator (`GriddedMetForcing.evaluate`) for
+  reproducibility. It was deliberately **not** used as the oracle for the PR 1
+  tests. Parked with M1 in `met_wind_field_generator.md`.
+
 ## Progress
 
 - [x] Design reviewed (this doc).
