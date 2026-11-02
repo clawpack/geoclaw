@@ -58,6 +58,12 @@ opened by the S4 work rather than planned:
 
 After those, the **M1 parametric generator** (kernel territory, pinned).
 
+**Progress (2026-11-02):** Gridded met forcing has a correctness bug: `spatial_interp`
+uses a 2Δ stencil, which flattens peaks in every gridded field. It also has an O(N)
+per-cell search cost. Both are tracked in `gridded_met_interp.md`, as PR 1
+(correctness) and PR 2 (performance). This takes priority over the items below
+because it affects every OWI or netCDF run.
+
 ## Context
 
 The met-forcing refactor is merged to `clawpack/master`. The object model is now
