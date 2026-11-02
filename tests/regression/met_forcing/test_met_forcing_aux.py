@@ -592,5 +592,179 @@ def test_gridded_no_center_amr(tmp_path, netcdf_xgeoclaw):
         "gridded (no-center) forcing must not emit a fort.track")
 
 
+# --- Gridded spatial interpolation accuracy ---------------------------------
+#
+# Verification for the gridded met forcing interpolation fix
+# (dev/design/gridded_met_interp.md).  Each case writes a *time-constant* OWI
+# field, so time interpolation is exact and only the spatial error of
+# ``spatial_interp`` is measured against an analytic oracle.  A linear field
+# or a convergence rate alone cannot tell a 2-dx stencil from true bilinear
+# (both are exact for linear fields and both are second order); node
+# reproduction and the bilinear error constant can.
+
+# Analytic Gaussian test fields: aux component -> (amplitude, x0, y0).
+# Pressure is ambient plus the Gaussian.
+GAUSS_SIGMA = 1.5
+GAUSS_FIELDS = {AUX_WIND_U: (20.0, 1.0, 21.0),
+                AUX_WIND_V: (-15.0, -1.0, 19.0),
+                AUX_PRESSURE: (-5000.0, 0.0, 20.0)}
+AMBIENT = 101300.0
+
+# OWI stores f10.4 values (pressure in mb), so file values carry a rounding
+# error of at most half a unit in the last place.  Bilinear weights sum to 1,
+# so the interpolant inherits at most the same error.
+OWI_QUANTUM = {AUX_WIND_U: 5e-5, AUX_WIND_V: 5e-5, AUX_PRESSURE: 5e-3}
+
+
+def _gauss(comp, x, y):
+    amp, x0, y0 = GAUSS_FIELDS[comp]
+    g = amp * np.exp(-((x - x0)**2 + (y - y0)**2) / (2.0 * GAUSS_SIGMA**2))
+    return g + (AMBIENT if comp == AUX_PRESSURE else 0.0)
+
+
+def _run_static_owi(sub, lon, lat, fields, prebuilt):
+    """Run a time-constant OWI forcing; return (last-frame aux, X, Y centers).
+
+    Reads the last output frame because frame 0 holds ambient forcing aux.
+
+    *fields* maps aux component -> ``(ny, nx)`` array on (lat, lon).
+    """
+    from clawpack.geoclaw.met.data_storms import OWIData
+    from clawpack.geoclaw.met.gridded import GriddedMetForcing
+
+    sub.mkdir(parents=True, exist_ok=True)
+    hours = np.array([0.0, 3.0, 6.0, 9.0])
+    time = TIME_OFFSET + (hours * 3600.0).astype("timedelta64[s]")
+    u, v, p = (np.broadcast_to(fields[c], (len(hours),) + fields[c].shape)
+               for c in (AUX_WIND_U, AUX_WIND_V, AUX_PRESSURE))
+    data = OWIData(time=time, longitude=lon, latitude=lat,
+                   wind_u=u, wind_v=v, pressure=p)
+    storm_path = sub / "met.storm"
+    GriddedMetForcing().to_owi(data, sub / "met.PRE", sub / "met.WIN") \
+                       .write_data(storm_path)
+
+    topo_path = sub / "flat.tt3"
+    _flat_topo(topo_path)
+    runner = gtest.GeoClawTestRunner(sub, test_path=testdir)
+    runner.set_data(forcing="data", topo_path=str(topo_path),
+                    storm_path=str(storm_path))
+    runner.write_data()
+    _install_executable(runner, prebuilt)
+    runner.run_code()
+
+    state = solution.Solution(OUTPUT_FRAMES[-1], path=runner.temp_path,
+                              read_aux=True).states[0]
+    X, Y = state.grid.p_centers
+    return state.aux, X, Y
+
+
+def _phase_locked_axis(centers, h, phase=0.75):
+    """Met nodes of spacing *h* with every cell center at fraction *phase*
+    of its bracketing interval (or 1 - phase, when the cell spacing is h/2).
+
+    Holding the phase fixed across h keeps the observed convergence rate
+    clean.  The node values also stay exact in the OWI header's %8.4f / %6.4f
+    fields for h in {1, 1/2, 1/4}.
+    """
+    lo = centers[0] - phase * h
+    n = int(np.ceil((centers[-1] - lo) / h)) + 2
+    return lo + h * np.arange(n)
+
+
+def _gauss_max_error(tmp_path, h, prebuilt):
+    """Max |aux - exact| per component for Gaussian fields at met spacing h."""
+    from clawpack.geoclaw.met.data_storms import read_owi
+
+    cx = -4.75 + 0.5 * np.arange(20)      # cell centers (setrun.py grid)
+    cy = 15.25 + 0.5 * np.arange(20)
+    lon = _phase_locked_axis(cx, h)
+    lat = _phase_locked_axis(cy, h)
+    LON, LAT = np.meshgrid(lon, lat, indexing="xy")      # (ny, nx)
+    fields = {c: _gauss(c, LON, LAT) for c in GAUSS_FIELDS}
+    sub = tmp_path / f"h{h:g}"
+    aux, X, Y = _run_static_owi(sub, lon, lat, fields, prebuilt)
+
+    # Guard the setup itself: the file round-trips the intended grid.
+    owi = read_owi(sub / "met.PRE", sub / "met.WIN")
+    np.testing.assert_array_equal(owi.longitude, lon)
+    np.testing.assert_array_equal(owi.latitude, lat)
+    np.testing.assert_allclose(X[:, 0], cx, rtol=0, atol=1e-12)
+
+    return {c: np.abs(aux[c] - _gauss(c, X, Y)).max() for c in GAUSS_FIELDS}
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+def test_gridded_interp_reproduces_nodes(tmp_path, plain_xgeoclaw):
+    """Met nodes placed exactly on the cell centers must be reproduced.
+
+    Bilinear interpolation is exact at its nodes.  The 2-dx stencil returns
+    the average of the two neighbors instead, (f[n-1] + f[n+1]) / 2.
+    """
+    from clawpack.geoclaw.met.data_storms import read_owi
+
+    lon = -5.25 + 0.5 * np.arange(22)     # cell centers -4.75..4.75, plus
+    lat = 14.75 + 0.5 * np.arange(22)     # one node beyond on each side
+    LON, LAT = np.meshgrid(lon, lat, indexing="xy")
+    # Non-polynomial, so neighbor averaging is visibly wrong.
+    fields = {AUX_WIND_U: 10.0 * np.sin(1.3 * LON) * np.cos(0.9 * LAT),
+              AUX_WIND_V: -8.0 * np.cos(1.1 * LON) * np.sin(1.7 * LAT),
+              AUX_PRESSURE: AMBIENT + 3000.0 * np.sin(0.7 * LON + LAT)}
+    aux, X, Y = _run_static_owi(tmp_path, lon, lat, fields, plain_xgeoclaw)
+
+    # Expected = the values actually stored in the file (f10.4-rounded).
+    owi = read_owi(tmp_path / "met.PRE", tmp_path / "met.WIN")
+    stored = {AUX_WIND_U: owi.wind_u[0], AUX_WIND_V: owi.wind_v[0],
+              AUX_PRESSURE: owi.pressure[0]}
+    ix = np.rint((X - lon[0]) / 0.5).astype(int)
+    iy = np.rint((Y - lat[0]) / 0.5).astype(int)
+    np.testing.assert_allclose(lon[ix], X, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(lat[iy], Y, rtol=0, atol=1e-12)
+    for comp, values in stored.items():
+        np.testing.assert_allclose(aux[comp], values[iy, ix],
+                                   rtol=1e-12, atol=1e-10,
+                                   err_msg=f"aux component {comp}")
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+@pytest.mark.parametrize("h", [1.0, 0.5, 0.25])
+def test_gridded_interp_error_bound(tmp_path, plain_xgeoclaw, h):
+    """Interpolation error obeys the bilinear bound on a smooth field.
+
+    For bilinear interpolation on spacing (hx, hy),
+    |f - I f| <= (hx^2/8) max|f_xx| + (hy^2/8) max|f_yy|.  For the Gaussian,
+    max|f_xx| = max|f_yy| = |A| / sigma^2.  True bilinear sits at about 0.7
+    of this bound.  A 2-dx stencil behaves like spacing 2h and exceeds the
+    bound by about 3x.
+    """
+    err = _gauss_max_error(tmp_path, h, plain_xgeoclaw)
+    for comp, (amp, _, _) in GAUSS_FIELDS.items():
+        bound = abs(amp) / GAUSS_SIGMA**2 * (2.0 * h**2 / 8.0)
+        assert err[comp] <= bound + OWI_QUANTUM[comp], (
+            f"aux component {comp}, h={h}: max error {err[comp]:.4g} exceeds "
+            f"bilinear bound {bound:.4g} ({err[comp] / bound:.2f}x)")
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+def test_gridded_interp_convergence(tmp_path, plain_xgeoclaw):
+    """Second-order convergence in the met spacing on a smooth field.
+
+    A supporting check only: a 2-dx stencil is also second order, so this
+    test does not detect that bug on its own.  The node and bound tests do.
+    (On the 2-dx stencil it does fail, but only because the coarse pair is
+    pre-asymptotic at stencil width 2h: the rate is 1.66 for h = 1 -> 1/2,
+    then 1.96 for h = 1/2 -> 1/4.)
+    """
+    hs = [1.0, 0.5, 0.25]
+    errs = [_gauss_max_error(tmp_path, h, plain_xgeoclaw) for h in hs]
+    for comp in GAUSS_FIELDS:
+        e = np.array([err[comp] for err in errs])
+        rates = np.log2(e[:-1] / e[1:])
+        np.testing.assert_allclose(rates, 2.0, atol=0.1,
+                                   err_msg=f"aux component {comp}: {e}")
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

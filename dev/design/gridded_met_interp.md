@@ -1,6 +1,6 @@
 # Gridded met forcing — spatial interpolation fix
 
-*Status: **design, nothing implemented**. Branch `met-interp-bilinear`.
+*Status: **PR 1 tests in place (red on `main`); fix not implemented**. Branch `met-interp-bilinear`.
 Verified against `main` @ `411b1c97`.*
 
 Two problems in `src/2d/shallow/surge/gridded_met_forcing_module.f90`, fixed in
@@ -142,7 +142,7 @@ is 20×20 cells on [−5,5]×[15,25], so cell centers sit at −4.75, −4.25, �
 2. **Bilinear error bound.** Use a smooth Gaussian `p` (and `u`, `v`) on met
    grids offset from the cell centers. Assert
    `max err ≤ (hx²/8)·max|f_xx| + (hy²/8)·max|f_yy|`, with second derivatives
-   computed analytically. Current code: violates the bound by about 4×.
+   computed analytically. Current code: violates the bound by about 3–3.5×.
    A numpy model of both schemes (Gaussian σ = 1°, met spacing h = 0.8 → 0.1,
    max error at the 20×20 cell centers) gives error/bound of 2.7–3.4 for the
    current code and 0.5–0.86 for true bilinear.
@@ -186,8 +186,18 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
 
 ## Progress
 
-- [ ] Design reviewed (this doc).
-- [ ] PR 1 verification tests (fail on `main`).
+- [x] Design reviewed (this doc).
+- [x] PR 1 verification tests (fail on `main`), in
+  `tests/regression/met_forcing/test_met_forcing_aux.py` (`test_gridded_interp_*`).
+  Measured on `main` @ `411b1c97`:
+  - **Node test:** the aux values equal the neighbor average,
+    `f·cos(kₓh)·cos(k_y h)` (0.717 for wind_u, 0.825 for the pressure anomaly).
+  - **Bound test:** the error is 2.72×, 3.44× and 3.54× the bilinear bound at
+    h = 1, ½ and ¼.
+  - **Convergence test:** the rate is 1.66, then 1.96. The test fails only on
+    the pre-asymptotic coarse pair.
+  - **What PR 1 should give** (numpy model of true bilinear): about 0.70–0.72
+    of the bound, and rates of 1.97 and 2.00.
 - [ ] PR 1 implementation (maintainer).
 - [ ] PR 1 goldens regenerated + change summary.
 - [ ] PR 2 implementation + round-off equivalence + profile.
