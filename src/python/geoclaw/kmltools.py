@@ -965,19 +965,12 @@ def dtopo2kml(dtopo_file_name, dtopo_type, color='8888FF'):
     import os
     from clawpack.geoclaw import dtopotools
     dtopo = dtopotools.DTopography()
-    if dtopo_type == 4:
-        # dtopo.read_header() not yet implemented for .nc files
-        dtopo.read(dtopo_file_name, dtopo_type)
-        x1 = dtopo.x.min()
-        x2 = dtopo.x.max()
-        y1 = dtopo.y.min()
-        y2 = dtopo.y.max()
-        dtopo.extent = (x1,x2,y1,y2)  # should be set by read and read_header
-    else:
-        # only need header:
-        dtopo.path = dtopo_file_name
-        dtopo.dtopo_type = dtopo_type
-        dtopo.read_header()
+
+    # only need header:
+    dtopo.path = dtopo_file_name
+    dtopo.dtopo_type = dtopo_type
+    dtopo.read_header()
+    
     xy = dtopo.extent
     name = os.path.splitext(os.path.split(dtopo_file_name)[-1])[0]
     file_name = '%s.kml' % name
