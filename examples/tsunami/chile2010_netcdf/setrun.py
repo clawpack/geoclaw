@@ -470,4 +470,4 @@ if __name__ == '__main__':
     rundata = setrun(*sys.argv[1:])
     rundata.write()
 
-    #kmltools.make_input_data_kmls(rundata, dtopo_contours=True)
+    kmltools.make_input_data_kmls(rundata, dtopo_contours=True)
