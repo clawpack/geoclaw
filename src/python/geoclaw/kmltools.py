@@ -932,18 +932,27 @@ def kml_timespan(t1,t2,event_time=None,tz=None,tscale=1):
 
     return timestrbegin,timestrend
 
-def topo2kml(topo_file_name, topo_type, color='00FF00'):
+def topo2kml(topo_file_name, topo_type, color='00FF00', crop_extent=None, id=''):
     """
     Create a kml file putting a box around the region covered by a topofile.
     Color is green by default.
+
+    crop_extent introduced for v5.15.0 topo changes
+    id can be added to distinguish between different topo grids from same file.
     """
 
     import os
     from clawpack.geoclaw import topotools
-    topo = topotools.Topography(topo_file_name, topo_type=topo_type)
+    topo = topotools.Topography()
+    topo.path = topo_file_name
+    topo.topo_type = topo_type
     topo.read_header()
-    xy = topo.extent
-    name = os.path.splitext(os.path.split(topo_file_name)[-1])[0]
+    if crop_extent is not None:
+        xy = crop_extent
+    else:
+        xy = topo.extent
+    print('+++ zy = ', xy)
+    name = os.path.splitext(os.path.split(topo_file_name)[-1])[0] + id
     file_name = '%s.kml' % name
     box2kml(xy, file_name, name, color)
 
@@ -956,12 +965,20 @@ def dtopo2kml(dtopo_file_name, dtopo_type, color='8888FF'):
     import os
     from clawpack.geoclaw import dtopotools
     dtopo = dtopotools.DTopography()
-    dtopo.read(dtopo_file_name, dtopo_type)
-    x1 = dtopo.x.min()
-    x2 = dtopo.x.max()
-    y1 = dtopo.y.min()
-    y2 = dtopo.y.max()
-    xy = (x1,x2,y1,y2)
+    if dtopo_type == 4:
+        # dtopo.read_header() not yet implemented for .nc files
+        dtopo.read(dtopo_file_name, dtopo_type)
+        x1 = dtopo.x.min()
+        x2 = dtopo.x.max()
+        y1 = dtopo.y.min()
+        y2 = dtopo.y.max()
+        dtopo.extent = (x1,x2,y1,y2)  # should be set by read and read_header
+    else:
+        # only need header:
+        dtopo.path = dtopo_file_name
+        dtopo.dtopo_type = dtopo_type
+        dtopo.read_header()
+    xy = dtopo.extent
     name = os.path.splitext(os.path.split(dtopo_file_name)[-1])[0]
     file_name = '%s.kml' % name
     box2kml(xy, file_name, name, color)
@@ -1112,12 +1129,33 @@ def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
     fgout2kml(rundata)
 
     topofiles = rundata.topo_data.topofiles
+    nnew = 0
+
     for f in topofiles:
-        topo_file_name = f[-1]
-        topo_type = f[0]
+        # might be either old style list [topo_type, fname]
+        # or new style from 5.15.0, a topotools.Topography object
+        try:
+            topo_file_name = f[-1]
+            topo_type = f[0]
+            print('+++ Old style, topo_file_name = ',topo_file_name)
+            crop_extent = None
+            id = ''
+        except:
+            topo = f  # should be type clawpack.geoclaw.topotools.Topography
+            nnew += 1
+            id = f'_{nnew}'  # to make unique identifier for new-style topo
+            print(f'+++ new style kml will have id = {id}')
+            topo_file_name = f.path
+            topo_type = f.topo_type
+            crop_extent = topo.crop_extent
+            print('+++ New style, topo_file_name = ',topo_file_name)
+            print('+++ topo_type = ',topo_type)
+            print('+++ crop_extent = ',crop_extent)
+
         if os.path.isfile(topo_file_name):
             try:
-                topo2kml(topo_file_name, topo_type)
+                topo2kml(topo_file_name, topo_type,
+                                  crop_extent=crop_extent,id=id)
             except:
                 print('*** problem reading topofile, proper topo_type?')
                 print('    ', topo_file_name)
@@ -1127,8 +1165,13 @@ def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
 
     dtopofiles = rundata.dtopo_data.dtopofiles
     for f in dtopofiles:
-        dtopo_file_name = f[-1]
-        dtopo_type = f[0]
+        try:
+            dtopo_file_name = f[-1]
+            dtopo_type = f[0]
+        except:
+            dtopo = f  # assume new v5.15.0 version
+            dtopo_file_name = dtopo.path
+            dtopo_type = dtopo.dtopo_type
         if os.path.isfile(dtopo_file_name):
             try:
                 dtopo2kml(dtopo_file_name, dtopo_type)
