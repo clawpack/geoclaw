@@ -21,11 +21,22 @@ PLOTDIR = _plots               # Directory for plots
 # Environment variable FC should be set to fortran compiler, e.g. gfortran
 
 # Compiler flags can be specified here or set as an environment variable
-FFLAGS = -O2 -fopenmp  # for gfortran
-#FFLAGS += -DNETCDF $(shell nf-config --fflags)
-#LFLAGS += $(FFLAGS) $(shell nf-config --flibs) $(shell nc-config --libs)
-FFLAGS += -DNETCDF $(NETCDF_FFLAGS)
-LFLAGS += $(FFLAGS)  $(NETCDF_LFLAGS)
+FFLAGS ?= -O2 -fopenmp  # for gfortran
+
+# NETCDF variables are set by Makefile.common 
+ifeq ($(HAVE_NETCDF), no)
+    # Throw an error if this example requires NetCDF support:
+    $(error This example requires NetCDF support, but none was found.)
+    # If this example doesn't require it, carry on:
+    #$(info Compiling without NetCDF support.)
+else
+    # Code is compiled with netCDF if possible even if this example
+    # doesn't require it, so same compiled code can be used in all examples:
+    FFLAGS += -DNETCDF $(NETCDF_FFLAGS)
+    LFLAGS += $(FFLAGS)  $(NETCDF_LFLAGS)
+    $(info Compiling with NetCDF support.)
+endif
+
 
 # ---------------------------------
 # package sources for this program:
