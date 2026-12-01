@@ -4,6 +4,21 @@ This directory implements the implicit SGN (Serre–Green–Naghdi) Boussinesq u
 for GeoClaw. Alongside the existing PETSc path it now has a **self-contained,
 OpenMP-threaded linear solver** that needs neither PETSc nor MPI.
 
+Much of this development was assisted by Claude Fable 5.1, directed primarily
+by @mjberger with @rjleveque providing additional eyes on the code and
+performing independent tests, both on the example
+`$CLAW/geoclaw/examples/bouss/radial_flat` incorporated in GeoClaw and
+on the three test problems found in the code repository
+https://github.com/rjleveque/ImplicitAMR-paper, which was
+developed to accompany the paper [BergerLeVeque2023]_. A new branch
+`geoclaw_v5.15_gmres` of that repository contains code to test this
+new version. The test problems `crater_westport` and `tohoku_sgn_hawaii`
+referred to below are in that repository.
+
+
+The summary below was primarily written by Claude.
+
+
 ## Solver selection (`bouss.data` / `setrun.py`)
 
 - `bouss_solver = 1` — OpenMP GMRES + directional block Gauss–Seidel preconditioner (this work)
