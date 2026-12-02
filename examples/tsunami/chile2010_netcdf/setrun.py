@@ -337,8 +337,7 @@ def setrun(claw_pkg='geoclaw'):
     rundata.regiondata.regions = []
     # to specify regions of refinement append lines of the form
     #  [minlevel,maxlevel,t1,t2,x1,x2,y1,y2]
-    #rundata.regiondata.regions.append([1, 1, 0., 10000., 
-    #                                   x_west,x_east,y_south,y_north])
+
     rundata.regiondata.regions.append([3, 3, 0., 10000., -77,-67,-40,-30])
     rundata.regiondata.regions.append([3, 3, 8000., 26000., -90,-80,-30,-15])
 
@@ -383,52 +382,33 @@ def setrun(claw_pkg='geoclaw'):
 
     # == settopo.data values ==
     topo_data = rundata.topo_data
-    # for topography, append lines of the form
-    #    [topotype, fname]
-    #topo_path = os.path.join(scratch_dir, 'etopo10min120W60W60S0S.asc')
-    #topo_data.topofiles.append([2, topo_path])
+    # for topography, append either:
+    #    lists of the form  [topotype, fname] (old style)
+    #    objects of class topotools.TopoFile  (new style, v5.15.0)
     
+    # use global etopo 2022 30 arcsecond data that was coarsened to 2 arcmin:
+    topo_path = f'{scratch_dir}/etopo2min120W60W60S0S.nc'
 
-    # use global GEBCO 30 arcsecond data in local file:
-    topo_path = '/Users/rjl/git/AGTwork/topo/GEBCO_2026.nc'
+    topofile = topotools.TopoFile()
+    topofile.path = topo_path
+    topofile.topo_type = 4  # netCDF
+    topofile.crop_extent = domain_extent  # computational domain
+    topofile.buffer = 1  # buffer to make sure domain is covered
+    topofile.coarsen = 5 # coarsen from 2 arcmin to 10 arcmin
+    topo_data.topofiles.append(topofile)
 
-    # use global etopo 2022 30 arcsecond data in local file:
-    #topo_path = f'{scratch_dir}/etopo30sec120W60W60S0S.nc'
-
-    topo = topotools.Topography()
-    topo.path = topo_path
-    topo.topo_type = 4  # netCDF
-    #topo.crop_extent = domain_extent  # computational domain
-    #topo.crop_extent = [-200,-80, -60, 0]
-    topo.crop_extent = [-120,-60, -60, 0]
-    topo.buffer = 1  # buffer to make sure domain is covered
-    topo.coarsen = 20 # coarsen from 30 arcsec to 10 arcmin
-    topo_data.topofiles.append(topo)
-
-    if 0:
-        # testing new style:
-        topo = topotools.Topography()
-        topo.path = topo_path
-        topo.topo_type = 4  # netCDF
-        #topo.crop_extent = domain_extent  # computational domain
-        #topo.crop_extent = [10,20,10,20]  # no intersection, but shows up
-        #topo.crop_extent = [0,0,0,0]  # dies since equal values
-        topo.x_shift = 0
-        topo.buffer = 1  # buffer to make sure domain is covered
-        topo.coarsen = 20 # coarsen from 30 arcsec to 10 arcmin
-        topo_data.topofiles.append(topo)
 
     # == setdtopo.data values ==
     dtopo_data = rundata.dtopo_data
-    # for moving topography, append lines of the form :
-    #   [topotype, fname]
-    #dtopo_path = os.path.join(scratch_dir, 'dtopo_usgs100227.tt3')
+    # for moving topography, append either:
+    #    lists of the form  [dtopo_type, fname]   (old style)
+    #    objects of class dtopotools.DTopoFile    (new style, v5.15.0)
     
     # new style:
-    dtopo = dtopotools.DTopography()
-    dtopo.path = 'usgs_dtopo.nc'
-    dtopo.dtopo_type = 4
-    dtopo_data.dtopofiles.append(dtopo)
+    dtopofile = dtopotools.DTopoFile()
+    dtopofile.path = f'{scratch_dir}/dtopo_usgs100227.nc'
+    dtopofile.dtopo_type = 4
+    dtopo_data.dtopofiles.append(dtopofile)
     dtopo_data.dt_max_dtopo = 0.2
 
 
@@ -451,7 +431,6 @@ def setrun(claw_pkg='geoclaw'):
     # specifying any fgmax grids.
 
     # == fgout_grids.data values ==
-    # NEW IN v5.9.0
     # Set rundata.fgout_data.fgout_grids to be a list of
     # objects of class clawpack.geoclaw.fgout_tools.FGoutGrid:
     fgout_grids = rundata.fgout_data.fgout_grids  # empty list initially

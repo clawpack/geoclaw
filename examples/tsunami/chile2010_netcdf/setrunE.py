@@ -68,7 +68,7 @@ def setrun(claw_pkg='geoclaw'):
     clawdata.num_dim = num_dim
 
     # Lower and upper edge of computational domain:
-    clawdata.lower[0] = x_west = 160
+    clawdata.lower[0] = x_west = 240
     clawdata.upper[0] = x_east = 300
 
     clawdata.lower[1] = y_south = -60
@@ -124,7 +124,7 @@ def setrun(claw_pkg='geoclaw'):
     if clawdata.output_style==1:
         # Output nout frames at equally spaced times up to tfinal:
         clawdata.num_output_times = 18
-        clawdata.tfinal = 18*3600.
+        clawdata.tfinal = 9*3600.
         clawdata.output_t0 = True  # output at initial (or restart) time?
 
     elif clawdata.output_style == 2:
@@ -138,7 +138,7 @@ def setrun(claw_pkg='geoclaw'):
         clawdata.output_t0 = True
         
 
-    clawdata.output_format = 'ascii'      # 'ascii' or 'binary' 
+    clawdata.output_format = 'binary32'      # 'ascii' or 'binary' 
 
     clawdata.output_q_components = 'all'   # need all
     clawdata.output_aux_components = 'none'  # eta=h+B is in q
@@ -282,12 +282,12 @@ def setrun(claw_pkg='geoclaw'):
     amrdata.max1d = 60
 
     # max number of refinement levels:
-    amrdata.amr_levels_max = 2
+    amrdata.amr_levels_max = 3
 
     # List of refinement ratios at each level (length at least mxnest-1)
-    amrdata.refinement_ratios_x = [4,6]
-    amrdata.refinement_ratios_y = [4,6]
-    amrdata.refinement_ratios_t = [4,6]
+    amrdata.refinement_ratios_x = [2,6]
+    amrdata.refinement_ratios_y = [2,6]
+    amrdata.refinement_ratios_t = [2,6]
 
 
     # Specify type of each aux variable in amrdata.auxtype.
@@ -377,54 +377,38 @@ def setrun(claw_pkg='geoclaw'):
     # Refinement settings
     refinement_data = rundata.refinement_data
     refinement_data.variable_dt_refinement_ratios = True
-    refinement_data.wave_tolerance = 0.01
+    refinement_data.wave_tolerance = 0.1
 
     # == settopo.data values ==
     topo_data = rundata.topo_data
-    # for topography, append lines of the form
-    #    [topotype, fname]
-    #topo_path = os.path.join(scratch_dir, 'etopo10min120W60W60S0S.asc')
-    #topo_data.topofiles.append([2, topo_path])
+    # for topography, append either:
+    #    lists of the form  [topotype, fname] (old style)
+    #    objects of class topotools.TopoFile  (new style, v5.15.0)
     
-    # read directly from THREDDS server: (does not work)
-    #topo_path = 'https://www.ngdc.noaa.gov/thredds/dodsC/global/ETOPO2022/30s/30s_bed_elev_netcdf/ETOPO_2022_v1_30s_N90W180_bed.nc'
+    # use global etopo 2022 30 arcsecond data that was coarsened to 2 arcmin:
+    topo_path = f'{scratch_dir}/etopo2min120W60W60S0S.nc'
 
-    # use global GEBCO 30 arcsecond data in local file:
-    topo_path = '/Users/rjl/git/AGTwork/topo/GEBCO_2026.nc'
-    topo = topotools.Topography()
-    topo.path = topo_path
-    topo.topo_type = 4  # netCDF
-    #topo.crop_extent = domain_extent  # computational domain
-    #topo.crop_extent = [-200,-80, -60, 0]
-    topo.crop_extent = [-200,-60, -60, 0]
-    topo.crop_extent = [160,300, -60, 0]
-    #topo.x_shift = -360
-    topo.buffer = 1  # buffer to make sure domain is covered
-    topo.coarsen = 20 # coarsen from 30 arcsec to 10 arcmin
-    topo_data.topofiles.append(topo)
+    topofile = topotools.TopoFile()
+    topofile.path = topo_path
+    topofile.topo_type = 4  # netCDF
+    topofile.crop_extent = domain_extent  # computational domain
+    topofile.buffer = 1  # buffer to make sure domain is covered
+    topofile.coarsen = 5 # coarsen from 2 arcmin to 10 arcmin
+    topo_data.topofiles.append(topofile)
 
-    if 0:
-        # new style:
-        topo = topotools.Topography()
-        topo.path = topo_path
-        topo.topo_type = 4  # netCDF
-        #topo.crop_extent = domain_extent  # computational domain
-        topo.crop_extent = [360-80,360-50, -60, 0]
-        topo.x_shift = -360
-        topo.buffer = 1  # buffer to make sure domain is covered
-        topo.coarsen = 20 # coarsen from 30 arcsec to 10 arcmin
-        topo_data.topofiles.append(topo)
 
     # == setdtopo.data values ==
     dtopo_data = rundata.dtopo_data
-    # for moving topography, append lines of the form :   (<= 1 allowed for now!)
-    #   [topotype, fname]
-    dtopo_path = os.path.join(scratch_dir, 'dtopo_usgs100227.tt3')
-    dtopo = dtopotools.DTopography()
-    dtopo.path = dtopo_path
-    dtopo.dtopo_type = 3
-    dtopo.x_shift = 360.
-    dtopo_data.dtopofiles.append(dtopo)
+    # for moving topography, append either:
+    #    lists of the form  [dtopo_type, fname]   (old style)
+    #    objects of class dtopotools.DTopoFile    (new style, v5.15.0)
+    
+    # new style:
+    dtopofile = dtopotools.DTopoFile()
+    dtopofile.path = f'{scratch_dir}/dtopo_usgs100227.nc'
+    dtopofile.dtopo_type = 4
+    dtopofile.x_shift = 360.
+    dtopo_data.dtopofiles.append(dtopofile)
     dtopo_data.dt_max_dtopo = 0.2
 
 
@@ -447,7 +431,6 @@ def setrun(claw_pkg='geoclaw'):
     # specifying any fgmax grids.
 
     # == fgout_grids.data values ==
-    # NEW IN v5.9.0
     # Set rundata.fgout_data.fgout_grids to be a list of
     # objects of class clawpack.geoclaw.fgout_tools.FGoutGrid:
     fgout_grids = rundata.fgout_data.fgout_grids  # empty list initially
@@ -466,4 +449,4 @@ if __name__ == '__main__':
     rundata = setrun(*sys.argv[1:])
     rundata.write()
 
-    kmltools.make_input_data_kmls(rundata,  dtopo_contours=True)
+    kmltools.make_input_data_kmls(rundata, dtopo_contours=True)
