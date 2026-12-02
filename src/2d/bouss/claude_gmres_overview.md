@@ -10,7 +10,8 @@ performing independent tests, both on the example
 `$CLAW/geoclaw/examples/bouss/radial_flat` incorporated in GeoClaw and
 on the three test problems found in the code repository
 https://github.com/rjleveque/ImplicitAMR-paper, which was
-developed to accompany the paper [BergerLeVeque2023]_. A new branch
+developed to accompany the paper of Berger and LeVeque (2023)
+[https://doi.org/10.1137/23M1585210]. A new branch
 `geoclaw_v5.15_gmres` of that repository contains code to test this
 new version. The test problems `crater_westport` and `tohoku_sgn_hawaii`
 referred to below are in that repository.
