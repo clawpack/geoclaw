@@ -1163,26 +1163,19 @@ def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
 
     for f in topofiles:
         # might be either old style list [topo_type, fname]
-        # or new style from 5.15.0, a topotools.Topography object
+        # or new style from 5.15.0, a topotools.TopoFile object
         try:
             topo_file_name = f[-1]
             topo_type = f[0]
-            #print('+++ Old style, topo_file_name = ',topo_file_name)
             extent = None
             id = ''
         except:
-            topo = f  # should be type clawpack.geoclaw.topotools.Topography
+            topofile = f  # should be type clawpack.geoclaw.topotools.TopoFile
             nnew += 1
-            id = f'_{nnew}'  # to make unique identifier for new-style topo
-            #print(f'+++ new style kml will have id = {id}')
-            topo_file_name = topo.path
-            topo_type = topo.topo_type
-            #extent = topo.crop_extent
-            extent = _topo_region_used(topo)
-            #print('+++ New style, topo_file_name = ',topo_file_name)
-            #print('+++ topo_type = ',topo_type)
-            #print('+++ topo.crop_extent = ',topo.crop_extent)
-            #print('+++ extent = ',extent)
+            id = f'_{nnew}'  # to make unique identifier for new-style topofile
+            topo_file_name = topofile.path
+            topo_type = topofile.topo_type
+            extent = _topo_region_used(topofile)
 
         if os.path.isfile(topo_file_name):
             try:
