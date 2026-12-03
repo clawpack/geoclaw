@@ -246,11 +246,11 @@ def test_dtopo_data_netcdf_descriptor(tmp_path):
         m = re.search(r"^(.*?)\s+=:\s+%s\b" % key, text, flags=re.M)
         assert m, key
         return m.group(1).strip()
-    assert value("var_name") == "'dz'"
-    assert value("x_name") == "'lon'"
-    assert value("y_name") == "'lat'"
-    assert float(value("t0")) == 0.0
-    assert float(value("dt")) == 0.5
+    assert value("nc_var_name") == "'dz'"
+    assert value("nc_x_name") == "'lon'"
+    assert value("nc_y_name") == "'lat'"
+    assert float(value("nc_t0")) == 0.0
+    assert float(value("nc_dt")) == 0.5
 
     # The reader still parses the file (descriptor lines are skipped).
     read_back = clawpack.geoclaw.data.DTopoData()

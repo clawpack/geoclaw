@@ -2600,14 +2600,14 @@ contains
     ! Read the descriptor lines that follow the settings lines of a type-4
     ! (NetCDF) entry in topo.data, in this order, checking each key:
     !
-    !   'z'                  =: var_name
-    !   'lon'                =: x_name
-    !   'lat'                =: y_name
-    !   T                    =: y_increasing
-    !   'y,x'                =: dim_order
-    !   1.0                  =: scale_factor
-    !   None                 =: fill_value      (None: the file has none)
-    !   'abort'              =: fill_action
+    !   'z'                  =: nc_var_name
+    !   'lon'                =: nc_x_name
+    !   'lat'                =: nc_y_name
+    !   T                    =: nc_y_increasing
+    !   'y,x'                =: nc_dim_order
+    !   1.0                  =: nc_scale_factor
+    !   None                 =: nc_fill_value      (None: the file has none)
+    !   'abort'              =: nc_fill_action
     !
     ! Parsed values are stored in the module-level nc_* arrays at position
     ! idx.  The entry's lon_wrap_offset is read with the settings lines.  A
@@ -2627,22 +2627,22 @@ contains
 
         character(len=4096) :: val
 
-        call read_keyed_line(iunit, data_file, 'var_name', val)
+        call read_keyed_line(iunit, data_file, 'nc_var_name', val)
         read(val,*) nc_var_name(idx)
-        call read_keyed_line(iunit, data_file, 'x_name', val)
+        call read_keyed_line(iunit, data_file, 'nc_x_name', val)
         read(val,*) nc_x_name(idx)
-        call read_keyed_line(iunit, data_file, 'y_name', val)
+        call read_keyed_line(iunit, data_file, 'nc_y_name', val)
         read(val,*) nc_y_name(idx)
-        call read_keyed_line(iunit, data_file, 'y_increasing', val)
+        call read_keyed_line(iunit, data_file, 'nc_y_increasing', val)
         read(val,*) nc_y_increasing(idx)
-        call read_keyed_line(iunit, data_file, 'dim_order', val)
+        call read_keyed_line(iunit, data_file, 'nc_dim_order', val)
         read(val,*) nc_dim_order(idx)
-        call read_keyed_line(iunit, data_file, 'scale_factor', val)
+        call read_keyed_line(iunit, data_file, 'nc_scale_factor', val)
         read(val,*) nc_scale_factor(idx)
-        call read_keyed_line(iunit, data_file, 'fill_value', val)
+        call read_keyed_line(iunit, data_file, 'nc_fill_value', val)
         nc_has_fill(idx) = .not. is_none(val)
         if (nc_has_fill(idx)) read(val,*) nc_fill_value(idx)
-        call read_keyed_line(iunit, data_file, 'fill_action', val)
+        call read_keyed_line(iunit, data_file, 'nc_fill_action', val)
         read(val,*) nc_fill_action(idx)
 
         ! Log what was parsed
@@ -2665,15 +2665,15 @@ contains
     ! Read the descriptor lines that follow the settings lines of a type-4
     ! (NetCDF) entry in dtopo.data, in this order, checking each key:
     !
-    !   'dz'                 =: var_name
-    !   'lon'                =: x_name
-    !   'lat'                =: y_name
-    !   'time'               =: time_name
-    !   T                    =: y_increasing
-    !   'time,y,x'           =: dim_order
-    !   1.0                  =: scale_factor
-    !   0.0                  =: t0
-    !   0.5                  =: dt
+    !   'dz'                 =: nc_var_name
+    !   'lon'                =: nc_x_name
+    !   'lat'                =: nc_y_name
+    !   'time'               =: nc_time_name
+    !   T                    =: nc_y_increasing
+    !   'time,y,x'           =: nc_dim_order
+    !   1.0                  =: nc_scale_factor
+    !   0.0                  =: nc_t0
+    !   0.5                  =: nc_dt
     !
     ! Parsed values are stored in the module-level dnc_* arrays at idx.  The
     ! entry's lon_wrap_offset is read with the settings lines.  t0/dt are in
@@ -2694,21 +2694,21 @@ contains
 
         character(len=4096) :: val
 
-        call read_keyed_line(iunit, data_file, 'var_name', val)
+        call read_keyed_line(iunit, data_file, 'nc_var_name', val)
         read(val,*) dnc_var_name(idx)
-        call read_keyed_line(iunit, data_file, 'x_name', val)
+        call read_keyed_line(iunit, data_file, 'nc_x_name', val)
         read(val,*) dnc_x_name(idx)
-        call read_keyed_line(iunit, data_file, 'y_name', val)
+        call read_keyed_line(iunit, data_file, 'nc_y_name', val)
         read(val,*) dnc_y_name(idx)
-        call read_keyed_line(iunit, data_file, 'time_name', val)
-        call read_keyed_line(iunit, data_file, 'y_increasing', val)
-        call read_keyed_line(iunit, data_file, 'dim_order', val)
+        call read_keyed_line(iunit, data_file, 'nc_time_name', val)
+        call read_keyed_line(iunit, data_file, 'nc_y_increasing', val)
+        call read_keyed_line(iunit, data_file, 'nc_dim_order', val)
         read(val,*) dnc_dim_order(idx)
-        call read_keyed_line(iunit, data_file, 'scale_factor', val)
+        call read_keyed_line(iunit, data_file, 'nc_scale_factor', val)
         read(val,*) dnc_scale_factor(idx)
-        call read_keyed_line(iunit, data_file, 't0', val)
+        call read_keyed_line(iunit, data_file, 'nc_t0', val)
         read(val,*) dnc_t0(idx)
-        call read_keyed_line(iunit, data_file, 'dt', val)
+        call read_keyed_line(iunit, data_file, 'nc_dt', val)
         read(val,*) dnc_dt(idx)
 
         dnc_has_descriptor(idx) = .true.

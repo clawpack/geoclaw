@@ -891,10 +891,11 @@ class TopographyData(clawpack.clawutil.data.ClawData):
             offset = 0.0
             if reader.peek() == 'crop_extent':        # 2D: settings lines
                 offset = _read_settings(reader, entry)
-            if abs(entry.topo_type) == 4 and reader.peek() == 'var_name':
-                for key in ('var_name', 'x_name', 'y_name', 'y_increasing',
-                            'dim_order', 'scale_factor', 'fill_value',
-                            'fill_action'):
+            if abs(entry.topo_type) == 4 and reader.peek() == 'nc_var_name':
+                for key in ('nc_var_name', 'nc_x_name', 'nc_y_name',
+                            'nc_y_increasing', 'nc_dim_order',
+                            'nc_scale_factor', 'nc_fill_value',
+                            'nc_fill_action'):
                     reader.take(key)
             if (previous is not None and entry == previous[0]
                     and offset != previous[1]):
@@ -1234,10 +1235,11 @@ class DTopoData(clawpack.clawutil.data.ClawData):
                           int(reader.take('dtopo_type')))
             if reader.peek() == 'crop_extent':        # 2D: settings lines
                 _read_settings(reader, d)
-            if abs(d.dtopo_type) == 4 and reader.peek() == 'var_name':
-                for key in ('var_name', 'x_name', 'y_name', 'time_name',
-                            'y_increasing', 'dim_order', 'scale_factor',
-                            't0', 'dt'):
+            if abs(d.dtopo_type) == 4 and reader.peek() == 'nc_var_name':
+                for key in ('nc_var_name', 'nc_x_name', 'nc_y_name',
+                            'nc_time_name', 'nc_y_increasing',
+                            'nc_dim_order', 'nc_scale_factor', 'nc_t0',
+                            'nc_dt'):
                     reader.take(key)
             self.dtopofiles.append(d)
         self.dt_max_dtopo = float(reader.take('dt_max_dtopo'))

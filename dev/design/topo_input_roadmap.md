@@ -67,8 +67,8 @@ update to §4's "not verified" note.
 
 | Change | Tracking | Status |
 |---|---|---|
-| Per-file recipes: `TopoFile`/`DTopoFile` carry the settings; `Topography`/`DTopography` hold data only | clawpack/geoclaw#768 | branch `topo-recipe-768` off `5fc5e7cc`; design and verification in `dev/design/topo_recipe.md`. Must land before v5.15: none of the settings attributes are in v5.14.0, so they can move without deprecation now |
-| `topo.data`/`dtopo.data` to `value =: key` (§2.8 PR B) | §2.8 | implemented on branch `topo-data-format`, stacked on #768 (PR #786); end-to-end results bitwise identical (§2.8) |
+| Per-file recipes: `TopoFile`/`DTopoFile` carry the settings; `Topography`/`DTopography` hold data only | clawpack/geoclaw#768 | **landed** (PR #786, merged as `71b62043`, 2026-12-02); design and verification in `dev/design/topo_recipe.md`. Crop past the file stays an error for v5.15 (see §2.7) |
+| `topo.data`/`dtopo.data` to `value =: key` (§2.8 PR B) | §2.8 | PR #787 (branch `topo-data-format`, on master after #786 merged); end-to-end results bitwise identical (§2.8) |
 | Missing vertical units for topo/dtopo: assume meters (warn where the format could have declared them) | clawpack/geoclaw#782 | proposal posted for Randy's review (table in the issue); a v5.14 → v5.15 regression, so before v5.15 |
 | Met forcing uses the same input checks as `TopoFile`/`DTopoFile` | §2.9 | **should land before v5.15**; not started |
 | Tile selection from a predefined list; `crop_extent = 'all'`/`'none'` | clawpack/geoclaw#770 | deferred (2026-11-24 meeting): to become an issue and be redesigned, since it drops every file the crop misses, including coarse ones that should always be kept. A redesign works on `TopoFile` entries |
@@ -368,6 +368,12 @@ beyond the outermost grid points.
 **Merged 2026-11-24** as #763, in `5fc5e7cc` (with #765). The tile-selection
 helper (#770) is deferred; see §1.
 
+**For v5.15 (2026-12-01 meeting, Randy's #786 merge comment):** the rule
+stays. A `TopoFile` whose `crop_extent` is not within its file raises at
+`make data`; the docs say the crop must lie within the file and show how to
+compute the intersection in setrun.py (Randy). A robust intersection helper
+(thin slivers, buffer, coarsening) is deferred to #788.
+
 **Status (2026-10-19): implemented on branch `topo-crop-coverage`**, a PR of its
 own ahead of the `crop_bounds` PR rather than folded into it. Python: one check,
 `data._check_crop_covered`, for types 2/3 (in domain coordinates, after
@@ -510,10 +516,17 @@ failing tests `adb69346`).**
   `value =: key`, optionally followed by `# comment`, in the column layout
   clawutil's `data_write` uses. The netCDF descriptor is no longer a
   `key = value` block ended by a blank line; it is a fixed set of keyed lines
-  after the entry's settings. Topo: `var_name`, `x_name`, `y_name`,
-  `y_increasing`, `dim_order`, `scale_factor`, `fill_value`, `fill_action`.
-  Dtopo: `var_name`, `x_name`, `y_name`, `time_name`, `y_increasing`,
-  `dim_order`, `scale_factor`, `t0`, `dt`.
+  after the entry's settings, each with an `nc_` prefix that marks it as
+  netCDF-only and matches Fortran's `nc_*`/`dnc_*` variables (agreed with
+  Randy, 2026-11-30/12-01). Topo: `nc_var_name`, `nc_x_name`, `nc_y_name`,
+  `nc_y_increasing`, `nc_dim_order`, `nc_scale_factor`, `nc_fill_value`,
+  `nc_fill_action`. Dtopo: `nc_var_name`, `nc_x_name`, `nc_y_name`,
+  `nc_time_name`, `nc_y_increasing`, `nc_dim_order`, `nc_scale_factor`,
+  `nc_t0`, `nc_dt`. `nc_t0`/`nc_dt` are needed: Python computes them from
+  the file's CF time axis so Fortran never decodes "seconds since ...". For
+  ASCII dtopo they come from the file header and are not written.
+  `nc_y_increasing` is informational (Fortran detects orientation from the
+  coordinates); whether to keep it is open.
 - **Fortran checks every key.** One helper reads the next keyed line,
   skipping blank and `#` lines, and stops if the line has no `=:` or a
   different key: "Regenerate topo.data with 'make data'". The helper takes
@@ -529,7 +542,7 @@ failing tests `adb69346`).**
   (window start -95.125 in Fortran, -95.0 in Python, reproduced on
   `e3bd0ec5`). Fortran now keeps a separate "align set" flag per entry.
 - **Strings are quoted, logicals are `T`/`F`.** A quoted string survives a
-  list-directed read, so `dim_order = 'y,x'` keeps its comma; a quote inside a
+  list-directed read, so `'y,x' =: nc_dim_order` keeps its comma; a quote inside a
   path is doubled.
 - **`lon_wrap_offset` is a per-entry line for every type,** after
   `negate_z`, instead of a descriptor key: 0 for ASCII (Fortran stops on a
@@ -563,6 +576,9 @@ failing tests `adb69346`).**
     with `TopographyData.read`'s parser gives the same value for every key.
     The only additions are `lon_wrap_offset` (0) and an explicit `None` for
     an absent netCDF fill value.
+  - *`nc_` rename (2026-12-01):* the renamed branch run against `8e00c366`:
+    all 11 end-to-end cases bitwise identical; the two netCDF goldens
+    changed in their 16 key names only.
   - *The one intended change:* `align = [0, 0]` for netCDF topo now reaches
     Fortran (`test_align_through_the_origin_reaches_fortran`: Fortran's
     window starts at Python's -95.0, not -95.125).
@@ -727,7 +743,8 @@ everywhere.
 - Adopt the `None` convention for unset values at the same time.
   `data_write` already writes Python `None` as the text `None`, which today's
   positional readers would misread or fail on, so the two belong together.
-- Decide where the helper lives (Kyle and Randy). There is no shared
+- Where the helper lives: **a copy per repository** (Randy, 2026-12-01).
+  The record of the options considered follows. There is no shared
   Fortran library: clawutil ships Python and the Makefiles only, and amrclaw
   and classic each have their own `opendatafile` (classic already carries a
   copy of geoclaw's `get_value_count`). Options: a copy per repository (the

@@ -34,11 +34,14 @@ TOPO_HEADER = ["topo_missing", "test_topography", "ntopofiles"]
 ENTRY = ["crop_extent", "coarsen", "buffer", "align", "x_shift", "y_shift",
          "z_shift", "negate_z", "lon_wrap_offset"]
 TOPO_ENTRY = ["topo_path", "topo_type"] + ENTRY
-TOPO_NC = ["var_name", "x_name", "y_name", "y_increasing", "dim_order",
-           "scale_factor", "fill_value", "fill_action"]
+# netCDF-only lines carry an nc_ prefix (matches Fortran's nc_* variables).
+TOPO_NC = ["nc_var_name", "nc_x_name", "nc_y_name", "nc_y_increasing",
+           "nc_dim_order", "nc_scale_factor", "nc_fill_value",
+           "nc_fill_action"]
 DTOPO_ENTRY = ["dtopo_path", "dtopo_type"] + ENTRY
-DTOPO_NC = ["var_name", "x_name", "y_name", "time_name", "y_increasing",
-            "dim_order", "scale_factor", "t0", "dt"]
+DTOPO_NC = ["nc_var_name", "nc_x_name", "nc_y_name", "nc_time_name",
+            "nc_y_increasing", "nc_dim_order", "nc_scale_factor", "nc_t0",
+            "nc_dt"]
 
 
 def _keyed_lines(path):
@@ -178,9 +181,9 @@ def test_netcdf_strings_are_quoted_and_logicals_are_t_f(tmp_path):
     comma ends the value."""
     _, nc = _topo_files(tmp_path)
     v = _values(_write_topo(tmp_path, [[4, str(nc)]]))
-    assert v["var_name"] == "'z'"
-    assert v["dim_order"] == "'y,x'"
-    assert v["y_increasing"] in ("T", "F")
+    assert v["nc_var_name"] == "'z'"
+    assert v["nc_dim_order"] == "'y,x'"
+    assert v["nc_y_increasing"] in ("T", "F")
     assert v["negate_z"] == "F"
     assert float(v["lon_wrap_offset"]) == 0.0
 
@@ -196,7 +199,7 @@ def test_netcdf_fill_value_none_when_absent(tmp_path):
     nofill = tmp_path / "nofill.nc"
     ds.to_netcdf(nofill)
     v = _values(_write_topo(tmp_path, [[4, str(nofill)]]))
-    assert v["fill_value"] == "None"
+    assert v["nc_fill_value"] == "None"
 
 
 def test_wrapped_entries_carry_lon_wrap_offset_in_the_entry(tmp_path):

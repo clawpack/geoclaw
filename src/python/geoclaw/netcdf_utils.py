@@ -2033,9 +2033,11 @@ class DescriptorWriter:
         """
         Write the descriptor lines for one topo file.
 
-        The lines are, in order: var_name, x_name, y_name, y_increasing,
-        dim_order, scale_factor, fill_value, fill_action.  An absent fill
-        value is written as ``None``.  meta.crop_bounds is not written: the
+        The lines are, in order: nc_var_name, nc_x_name, nc_y_name,
+        nc_y_increasing, nc_dim_order, nc_scale_factor, nc_fill_value,
+        nc_fill_action.  The ``nc_`` prefix marks them as netCDF-only and
+        matches Fortran's ``nc_*`` variables.  An absent fill value is
+        written as ``None``.  meta.crop_bounds is not written: the
         crop reaches Fortran once, as the entry's crop_extent line (domain
         coordinates), and Fortran gets this entry's window in the file from
         crop_extent minus lon_wrap_offset and the shift.
@@ -2049,23 +2051,24 @@ class DescriptorWriter:
         """
         from clawpack.geoclaw.data import (_fortran_bool, _fortran_str,
                                            _write_keyed)
-        _write_keyed(f, _fortran_str(meta.var_name), 'var_name')
-        _write_keyed(f, _fortran_str(meta.x_name), 'x_name')
-        _write_keyed(f, _fortran_str(meta.y_name), 'y_name')
-        _write_keyed(f, _fortran_bool(meta.y_increasing), 'y_increasing')
-        _write_keyed(f, _fortran_str(','.join(meta.dim_order)), 'dim_order')
-        _write_keyed(f, repr(float(meta.scale_factor)), 'scale_factor')
+        _write_keyed(f, _fortran_str(meta.var_name), 'nc_var_name')
+        _write_keyed(f, _fortran_str(meta.x_name), 'nc_x_name')
+        _write_keyed(f, _fortran_str(meta.y_name), 'nc_y_name')
+        _write_keyed(f, _fortran_bool(meta.y_increasing), 'nc_y_increasing')
+        _write_keyed(f, _fortran_str(','.join(meta.dim_order)), 'nc_dim_order')
+        _write_keyed(f, repr(float(meta.scale_factor)), 'nc_scale_factor')
         _write_keyed(f, 'None' if meta.fill_value is None
-                     else repr(float(meta.fill_value)), 'fill_value')
-        _write_keyed(f, _fortran_str(meta.fill_action), 'fill_action')
+                     else repr(float(meta.fill_value)), 'nc_fill_value')
+        _write_keyed(f, _fortran_str(meta.fill_action), 'nc_fill_action')
 
     @staticmethod
     def write_dtopo_descriptor(f, meta: 'DTopoMetadata') -> None:
         """
         Write the descriptor lines for one dtopo file.
 
-        The lines are, in order: var_name, x_name, y_name, time_name,
-        y_increasing, dim_order, scale_factor, t0, dt.  The time axis is
+        The lines are, in order: nc_var_name, nc_x_name, nc_y_name,
+        nc_time_name, nc_y_increasing, nc_dim_order, nc_scale_factor, nc_t0,
+        nc_dt.  The time axis is
         carried as (t0, dt) in simulation seconds so Fortran never parses CF
         time.  meta.crop_bounds is not written, as for topo (Fortran has no
         dtopo crop yet; see mandli/geoclaw#15).
@@ -2079,15 +2082,15 @@ class DescriptorWriter:
         """
         from clawpack.geoclaw.data import (_fortran_bool, _fortran_str,
                                            _write_keyed)
-        _write_keyed(f, _fortran_str(meta.var_name), 'var_name')
-        _write_keyed(f, _fortran_str(meta.x_name), 'x_name')
-        _write_keyed(f, _fortran_str(meta.y_name), 'y_name')
-        _write_keyed(f, _fortran_str(meta.time_name), 'time_name')
-        _write_keyed(f, _fortran_bool(meta.y_increasing), 'y_increasing')
-        _write_keyed(f, _fortran_str(','.join(meta.dim_order)), 'dim_order')
-        _write_keyed(f, repr(float(meta.scale_factor)), 'scale_factor')
-        _write_keyed(f, repr(float(meta.t0)), 't0')
-        _write_keyed(f, repr(float(meta.dt)), 'dt')
+        _write_keyed(f, _fortran_str(meta.var_name), 'nc_var_name')
+        _write_keyed(f, _fortran_str(meta.x_name), 'nc_x_name')
+        _write_keyed(f, _fortran_str(meta.y_name), 'nc_y_name')
+        _write_keyed(f, _fortran_str(meta.time_name), 'nc_time_name')
+        _write_keyed(f, _fortran_bool(meta.y_increasing), 'nc_y_increasing')
+        _write_keyed(f, _fortran_str(','.join(meta.dim_order)), 'nc_dim_order')
+        _write_keyed(f, repr(float(meta.scale_factor)), 'nc_scale_factor')
+        _write_keyed(f, repr(float(meta.t0)), 'nc_t0')
+        _write_keyed(f, repr(float(meta.dt)), 'nc_dt')
 
     @staticmethod
     def write_met_descriptor(f, meta: 'MetMetadata') -> None:

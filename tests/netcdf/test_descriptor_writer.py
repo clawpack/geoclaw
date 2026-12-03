@@ -29,9 +29,9 @@ _VAR_MAP = {"wind_u": "u10", "wind_v": "v10", "pressure": "msl"}
 # Helpers
 # ============================================================
 
-TOPO_DESCRIPTOR_KEYS = ["var_name", "x_name", "y_name", "y_increasing",
-                        "dim_order", "scale_factor", "fill_value",
-                        "fill_action"]
+TOPO_DESCRIPTOR_KEYS = ["nc_var_name", "nc_x_name", "nc_y_name",
+                        "nc_y_increasing", "nc_dim_order", "nc_scale_factor",
+                        "nc_fill_value", "nc_fill_action"]
 
 
 def _parse_topo_descriptor(text: str) -> dict:
@@ -139,7 +139,7 @@ def test_topo_descriptor_required_keys_present(topo_file_factory):
     parsed = _parse_topo_descriptor(buf.getvalue())
 
     assert list(parsed) == TOPO_DESCRIPTOR_KEYS
-    assert float(parsed["scale_factor"]) == pytest.approx(meta.scale_factor)
+    assert float(parsed["nc_scale_factor"]) == pytest.approx(meta.scale_factor)
 
 
 def test_topo_descriptor_values_match_metadata(topo_file_factory):
@@ -154,12 +154,12 @@ def test_topo_descriptor_values_match_metadata(topo_file_factory):
     DescriptorWriter.write_topo_descriptor(buf, meta)
     parsed = _parse_topo_descriptor(buf.getvalue())
 
-    assert parsed["var_name"] == meta.var_name
-    assert parsed["x_name"] == meta.x_name
-    assert parsed["y_name"] == meta.y_name
-    assert parsed["y_increasing"] == ("T" if meta.y_increasing else "F")
-    assert parsed["dim_order"] == ",".join(meta.dim_order)
-    assert parsed["fill_action"] == meta.fill_action
+    assert parsed["nc_var_name"] == meta.var_name
+    assert parsed["nc_x_name"] == meta.x_name
+    assert parsed["nc_y_name"] == meta.y_name
+    assert parsed["nc_y_increasing"] == ("T" if meta.y_increasing else "F")
+    assert parsed["nc_dim_order"] == ",".join(meta.dim_order)
+    assert parsed["nc_fill_action"] == meta.fill_action
 
 
 def test_topo_descriptor_fill_value_none_when_absent(topo_file_factory):
@@ -174,7 +174,7 @@ def test_topo_descriptor_fill_value_none_when_absent(topo_file_factory):
     DescriptorWriter.write_topo_descriptor(buf, meta)
     parsed = _parse_topo_descriptor(buf.getvalue())
 
-    assert parsed["fill_value"] == "None"
+    assert parsed["nc_fill_value"] == "None"
 
 
 def test_topo_descriptor_fill_value_present_when_set(topo_file_factory):
@@ -187,8 +187,8 @@ def test_topo_descriptor_fill_value_present_when_set(topo_file_factory):
     DescriptorWriter.write_topo_descriptor(buf, meta)
     parsed = _parse_topo_descriptor(buf.getvalue())
 
-    assert "fill_value" in parsed
-    assert float(parsed["fill_value"]) == pytest.approx(-9999.0)
+    assert "nc_fill_value" in parsed
+    assert float(parsed["nc_fill_value"]) == pytest.approx(-9999.0)
 
 
 def test_topo_descriptor_crop_bounds_omitted_when_none(topo_file_factory):

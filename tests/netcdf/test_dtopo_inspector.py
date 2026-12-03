@@ -226,12 +226,13 @@ def test_descriptor_writer_output(tmp_path):
     # Fixed keyed lines, in the order Fortran reads them (§2.8 PR B); the
     # entry's lon_wrap_offset is a settings line, not part of the descriptor.
     keys = [line.rpartition("=:")[2].split()[0] for line in text.splitlines()]
-    assert keys == ["var_name", "x_name", "y_name", "time_name",
-                    "y_increasing", "dim_order", "scale_factor", "t0", "dt"]
+    assert keys == ["nc_var_name", "nc_x_name", "nc_y_name", "nc_time_name",
+                    "nc_y_increasing", "nc_dim_order", "nc_scale_factor",
+                    "nc_t0", "nc_dt"]
     values = {line.rpartition("=:")[2].split()[0]:
               line.rpartition("=:")[0].strip() for line in text.splitlines()}
-    assert values["dim_order"] == "'time,y,x'"
-    assert float(values["dt"]) == 0.5
+    assert values["nc_dim_order"] == "'time,y,x'"
+    assert float(values["nc_dt"]) == 0.5
 
 
 if __name__ == "__main__":
