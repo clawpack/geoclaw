@@ -1198,7 +1198,7 @@ def _track_from_ibtracs(cls, ds, agency_pref):
     # GET MAX WIND SPEED and PRES
     pref_vals = {}
     for v in ['wind', 'pres']:
-        all_vals = ds[['{}_{}'.format(i, v) for i in agency_pref]].to_array(
+        all_vals = ds[['{}_{}'.format(i, v) for i in agency_pref]].to_dataarray(
             dim='agency')
 
         # get wmo value
@@ -1231,7 +1231,7 @@ def _track_from_ibtracs(cls, ds, agency_pref):
     for r in ['rmw', 'roci']:
         order = ['{}_{}'.format(i, r) for i in agency_pref if
                  '{}_{}'.format(i, r) in ds.data_vars.keys()]
-        vals = ds[order].to_array(dim='agency')
+        vals = ds[order].to_dataarray(dim='agency')
         best_ix = vals.notnull().argmax(dim='agency')
         val_pref = vals.isel(agency=best_ix)
         pref_vals[r] = val_pref
@@ -1248,7 +1248,7 @@ def _track_from_ibtracs(cls, ds, agency_pref):
                  if '{}_r{}'.format(agency, threshold) in ds.data_vars.keys()]
         if not names or 'quadrant' not in ds.sizes:
             continue
-        vals = ds[names].to_array(dim='agency')
+        vals = ds[names].to_dataarray(dim='agency')
         # Prefer the first agency reporting anything for this threshold.
         best_ix = vals.notnull().any(dim='quadrant').argmax(dim='agency')
         selected = vals.isel(agency=best_ix)
