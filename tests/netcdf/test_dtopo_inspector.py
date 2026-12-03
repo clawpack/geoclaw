@@ -2,8 +2,8 @@
 Tests for DTopoInspector.
 
 Covers: deformation-variable discovery (by name, by unique 3-D fallback,
-ambiguity error), time-axis handling (t0/dt extraction, uniform-spacing
-validation, datetime conversion via time_reference, missing time axis),
+ambiguity error), time-axis handling (scale, offset and t = 0 rule,
+uniform-spacing validation, missing time axis),
 the time-slowest-dimension requirement, the fill-value warning, and the
 descriptor writer output.
 """
@@ -110,22 +110,90 @@ def test_missing_time_axis_raises(tmp_path):
             insp.inspect_dtopo()
 
 
-def test_datetime_time_requires_reference(tmp_path):
-    times = np.array(["2011-03-11T05:46:00", "2011-03-11T05:46:30",
-                      "2011-03-11T05:47:00"], dtype="datetime64[ns]")
-    ds = make_dtopo_dataset(times=times)
+def _datetime_dataset(raw, units, marker=None):
+    """dtopo dataset whose time axis is stored as *raw* in *units* (a CF
+    "<unit> since <date>" string), optionally with the
+    geoclaw_time_reference attribute that DTopography.write adds."""
+    ds = make_dtopo_dataset(times=np.asarray(raw, dtype=float))
+    ds["time"].attrs["units"] = units
+    if marker is not None:
+        ds["time"].attrs["geoclaw_time_reference"] = marker
+    return ds
+
+
+def test_third_party_datetime_axis_starts_at_first_time(tmp_path):
+    """With no time_reference and no GeoClaw marker, t = 0 is the first time
+    in the file.  This used to raise ("pass time_reference"), which also
+    broke make data for every datetime-axis file."""
+    ds = _datetime_dataset([20760.0, 20790.0, 20820.0],
+                           "seconds since 2011-03-11T00:00:00")
     path = write_dataset(ds, tmp_path / "dt.nc")
-
     with DTopoInspector(path) as insp:
-        with pytest.raises(ValueError, match="time_reference"):
-            insp.inspect_dtopo()
-
-    with DTopoInspector(path,
-                        time_reference="2011-03-11T05:46:00") as insp:
         meta = insp.inspect_dtopo()
+    assert meta.time_units == "seconds since 2011-03-11T00:00:00"
+    assert meta.time_scale == 1.0
+    assert meta.time_offset is None        # Fortran applies the default
     assert np.isclose(meta.t0, 0.0)
     assert np.isclose(meta.dt, 30.0)
     assert meta.mt == 3
+
+
+def test_explicit_time_reference_sets_the_offset(tmp_path):
+    """offset = file reference date - time_reference, in seconds."""
+    ds = _datetime_dataset([20760.0, 20790.0, 20820.0],
+                           "seconds since 2011-03-11T00:00:00")
+    path = write_dataset(ds, tmp_path / "dt.nc")
+    with DTopoInspector(path,
+                        time_reference="2011-03-11T05:45:00") as insp:
+        meta = insp.inspect_dtopo()
+    assert meta.time_offset == -20700.0
+    assert np.isclose(meta.t0, 60.0)
+    assert np.isclose(meta.dt, 30.0)
+
+
+def test_geoclaw_marker_puts_t0_at_the_reference_date(tmp_path):
+    """A file written by DTopography.write(time_reference=...) carries
+    geoclaw_time_reference, so its times are kept as written, even when the
+    first is not 0."""
+    ds = _datetime_dataset([30.0, 60.0, 90.0],
+                           "seconds since 2011-03-11T05:46:00",
+                           marker="2011-03-11T05:46:00")
+    path = write_dataset(ds, tmp_path / "dt.nc")
+    with DTopoInspector(path) as insp:
+        meta = insp.inspect_dtopo()
+    assert meta.time_offset is None
+    assert np.isclose(meta.t0, 30.0)
+
+
+def test_geoclaw_marker_must_match_the_units_date(tmp_path):
+    ds = _datetime_dataset([30.0, 60.0, 90.0],
+                           "seconds since 2011-03-11T05:46:00",
+                           marker="2011-03-11T06:00:00")
+    path = write_dataset(ds, tmp_path / "dt.nc")
+    with DTopoInspector(path) as insp:
+        with pytest.raises(ValueError, match="geoclaw_time_reference"):
+            insp.inspect_dtopo()
+
+
+def test_time_reference_with_a_duration_axis_raises(tmp_path):
+    """A duration axis has no date for time_reference to refer to."""
+    ds = make_dtopo_dataset(times=[0.0, 1.0, 2.0])
+    ds["time"].attrs["units"] = "hours"
+    path = write_dataset(ds, tmp_path / "dt.nc")
+    with DTopoInspector(path,
+                        time_reference="2011-03-11T05:46:00") as insp:
+        with pytest.raises(ValueError, match="time_reference"):
+            insp.inspect_dtopo()
+
+
+def test_hours_since_axis_scales_and_starts_at_first_time(tmp_path):
+    ds = _datetime_dataset([6.0, 6.5, 7.0], "hours since 2011-03-11")
+    path = write_dataset(ds, tmp_path / "dt.nc")
+    with DTopoInspector(path) as insp:
+        meta = insp.inspect_dtopo()
+    assert meta.time_scale == 3600.0
+    assert np.isclose(meta.t0, 0.0)
+    assert np.isclose(meta.dt, 1800.0)
 
 
 def test_timedelta_time_axis_converts_correctly(tmp_path):
@@ -191,6 +259,9 @@ def test_numeric_time_units_scaled_to_seconds(tmp_path, cf_unit, factor):
         meta = insp.inspect_dtopo()
     assert np.isclose(meta.t0, 0.0)
     assert np.isclose(meta.dt, 1.0 * factor)
+    assert meta.time_units == cf_unit
+    assert meta.time_scale == factor
+    assert meta.time_offset is None
 
 
 def test_numeric_time_unrecognized_units_raise(tmp_path):
@@ -227,12 +298,30 @@ def test_descriptor_writer_output(tmp_path):
     # entry's lon_wrap_offset is a settings line, not part of the descriptor.
     keys = [line.rpartition("=:")[2].split()[0] for line in text.splitlines()]
     assert keys == ["nc_var_name", "nc_x_name", "nc_y_name", "nc_time_name",
-                    "nc_y_increasing", "nc_dim_order", "nc_scale_factor",
-                    "nc_t0", "nc_dt"]
+                    "nc_units", "nc_scale_factor", "nc_time_units",
+                    "nc_time_scale", "nc_time_offset"]
     values = {line.rpartition("=:")[2].split()[0]:
               line.rpartition("=:")[0].strip() for line in text.splitlines()}
-    assert values["nc_dim_order"] == "'time,y,x'"
-    assert float(values["nc_dt"]) == 0.5
+    assert values["nc_units"] == "'meters'"
+    # This dataset's time variable has no units attribute (seconds assumed).
+    assert values["nc_time_units"] == "None"
+    assert float(values["nc_time_scale"]) == 1.0
+    assert values["nc_time_offset"] == "None"
+
+
+def test_descriptor_writes_an_explicit_offset(tmp_path):
+    ds = _datetime_dataset([20760.0, 20790.0],
+                           "seconds since 2011-03-11T00:00:00")
+    path = write_dataset(ds, tmp_path / "dt.nc")
+    with DTopoInspector(path,
+                        time_reference="2011-03-11T05:46:00") as insp:
+        meta = insp.inspect_dtopo()
+    buf = io.StringIO()
+    DescriptorWriter.write_dtopo_descriptor(buf, meta)
+    values = {line.rpartition("=:")[2].split()[0]:
+              line.rpartition("=:")[0].strip()
+              for line in buf.getvalue().splitlines()}
+    assert float(values["nc_time_offset"]) == -20760.0
 
 
 if __name__ == "__main__":

@@ -30,8 +30,8 @@ _VAR_MAP = {"wind_u": "u10", "wind_v": "v10", "pressure": "msl"}
 # ============================================================
 
 TOPO_DESCRIPTOR_KEYS = ["nc_var_name", "nc_x_name", "nc_y_name",
-                        "nc_y_increasing", "nc_dim_order", "nc_scale_factor",
-                        "nc_fill_value", "nc_fill_action"]
+                        "nc_units", "nc_scale_factor", "nc_fill_value",
+                        "nc_fill_action"]
 
 
 def _parse_topo_descriptor(text: str) -> dict:
@@ -157,8 +157,9 @@ def test_topo_descriptor_values_match_metadata(topo_file_factory):
     assert parsed["nc_var_name"] == meta.var_name
     assert parsed["nc_x_name"] == meta.x_name
     assert parsed["nc_y_name"] == meta.y_name
-    assert parsed["nc_y_increasing"] == ("T" if meta.y_increasing else "F")
-    assert parsed["nc_dim_order"] == ",".join(meta.dim_order)
+    # The units attribute exactly as found; Fortran compares it with the
+    # file's attribute and stops if the file changed since make data.
+    assert parsed["nc_units"] == meta.source_units
     assert parsed["nc_fill_action"] == meta.fill_action
 
 

@@ -249,8 +249,12 @@ def test_dtopo_data_netcdf_descriptor(tmp_path):
     assert value("nc_var_name") == "'dz'"
     assert value("nc_x_name") == "'lon'"
     assert value("nc_y_name") == "'lat'"
-    assert float(value("nc_t0")) == 0.0
-    assert float(value("nc_dt")) == 0.5
+    # The time axis stays in the file: only how to convert it is written.
+    assert value("nc_time_name") == "'time'"
+    assert value("nc_time_units") == "'seconds'"
+    assert float(value("nc_time_scale")) == 1.0
+    assert value("nc_time_offset") == "None"
+    assert "nc_t0" not in text and "nc_dt" not in text
 
     # The reader still parses the file (descriptor lines are skipped).
     read_back = clawpack.geoclaw.data.DTopoData()

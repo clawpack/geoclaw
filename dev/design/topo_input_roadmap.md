@@ -586,6 +586,72 @@ failing tests `adb69346`).**
     `dtopo.data` stop, naming the expected key and asking for
     `make data`; so does a file with two lines swapped.
 
+**netCDF descriptor, revised (Kyle, 2026-12-02; in #787).** The rule: *the
+data stays in the file; the descriptor carries only names, unit
+conversions, and choices about the simulation.* Every value Python derives
+from a file attribute is written next to the attribute string it came from,
+and Fortran reads that attribute and stops if it changed since `make data`.
+A value derived from the file's *data* (`nc_t0`, `nc_dt`) is never stored,
+since nothing could tell that it went stale.
+
+- **Topo:** `nc_var_name`, `nc_x_name`, `nc_y_name`, `nc_units`,
+  `nc_scale_factor`, `nc_fill_value`, `nc_fill_action`.
+- **Dtopo:** `nc_var_name`, `nc_x_name`, `nc_y_name`, `nc_time_name`,
+  `nc_units`, `nc_scale_factor`, `nc_time_units`, `nc_time_scale`,
+  `nc_time_offset`.
+- **Dropped:** `nc_y_increasing` and `nc_dim_order` (Fortran works out both
+  from the file: dimension ids at `topo_module.f90` "z_dim_ids(1) ==
+  x_dim_id" for topo, time-slowest check plus either spatial order for dtopo,
+  and the y direction from the coordinates), and `nc_t0`/`nc_dt`.
+- **`nc_units`, `nc_time_units`:** the variable's `units` attribute exactly
+  as found, `None` if it has none. Fortran compares the file's attribute with
+  it and stops on a difference: "<file> changed since make data (units
+  'cm', was 'm'); regenerate dtopo.data with 'make data'". Fortran never
+  parses a unit; units are resolved only in Python, as for met.
+- **Time in Fortran:** Fortran reads the time variable `nc_time_name` and
+  computes `t_k = offset + nc_time_scale * raw_k`, where `nc_time_scale` is
+  seconds per file unit. It checks the spacing is uniform (same tolerance as
+  Python, `rtol = 1e-6`) and stops if not, then sets `t0dtopo`/`dtdtopo` as
+  before and logs `t0`, `tf` and `dt` per file to `fort.geo`. Uniform spacing
+  is a limit of `topo_update.f90`/`set_eta_init.f90` (frames indexed as
+  `(t - t0)/dt`), not of the format: variable steps later change Fortran
+  internals only.
+- **`nc_time_offset` and when t = 0 is.** Choice order (Kyle, 2026-12-02):
+  1. `DTopoFile.time_reference` (new setting, netCDF only; an error on an
+     ASCII entry or with a duration axis): offset = file reference date −
+     `time_reference`, in seconds. Depends only on the `units` string
+     (checked) and setrun.py.
+  2. Otherwise `None`, and Fortran applies the default from the file:
+     - duration axis (`seconds`, `hours`, no "since"): offset 0, values as
+       written, the same as an ASCII header's `t0`;
+     - datetime axis ("<unit> since <date>") whose time variable has the
+       attribute `geoclaw_time_reference`: t = 0 at the reference date
+       (offset 0). `DTopography.write` sets it, equal to the date in
+       `units`, so GeoClaw's own files round-trip; `make data` raises if the
+       two disagree;
+     - any other datetime axis: t = 0 at the first time in the file
+       (offset = −`nc_time_scale` × raw_1).
+
+  Fortran checks only for " since " and for the attribute's presence; it
+  does no date arithmetic. `DTopography.read` uses the same rule, so an
+  in-memory read and a run agree. Netcdf dtopo is new in v5.15, so changing
+  its default (previously t = 0 at the reference date for every datetime
+  axis) breaks no release.
+- **Fixed with it:** `DTopoData.write` opened the inspector without a
+  `time_reference`, so any datetime-axis dtopo file, including one written
+  by `DTopography.write(time_reference=...)`, failed at `make data`
+  ("decodes to datetimes; pass time_reference").
+- **Met (§2.9):** met already reads its time axis in Fortran, but its
+  `time_offset` depends on the file's first time value (stale if the times
+  change) and it checks neither its units nor the dimension order. Bring it
+  to this rule when met moves to the keyed notation.
+- **Verification:** the 11 end-to-end cases bitwise identical against the
+  `nc_` rename; Fortran-side tests that the times logged in `fort.geo` are
+  right for an hours axis, a third-party datetime axis, a GeoClaw-written
+  axis starting at 30 s, and an explicit `time_reference`; and that Fortran
+  stops when a file's `units` or time `units` is edited after `make data`,
+  and when its times are made non-uniform after `make data`.
+
 **ASCII and netCDF (Kyle, 2026-10-22).** The windowing logic and the names
 apply to both formats wherever it makes sense, and any difference has to be
 justified. `topo_crop_windows.md` lists the differences that remain. Three are
