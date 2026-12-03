@@ -187,7 +187,10 @@ UNITS_POLICY: tuple[UnitsPolicyRow, ...] = (
         contract='m',
         declared_in_file=True,
         override='assume_units (str)',
-        on_missing='raise',
+        # #782: vertical values are effectively always meters and many real
+        # files (NCEI CUDEM tiles) declare nothing.  Warn, because the file
+        # could have declared them; rule 5 still checks the magnitude.
+        on_missing='warn+assume',
         on_convertible='convert+warn',
         on_unrecognized='raise',
         magnitude_check=True,
@@ -209,7 +212,7 @@ UNITS_POLICY: tuple[UnitsPolicyRow, ...] = (
         contract='m',
         declared_in_file=True,
         override='assume_units (str)',
-        on_missing='raise',
+        on_missing='warn+assume',   # #782, as for topo_netcdf
         on_convertible='convert+warn',
         on_unrecognized='raise',
         magnitude_check=False,
@@ -231,10 +234,11 @@ UNITS_POLICY: tuple[UnitsPolicyRow, ...] = (
         contract='m',
         declared_in_file=False,
         override='assume_units (str)',
-        # Not 'assume+check' like topo ASCII: _check_magnitude defines no bound
-        # for deformation, so there is no rule-5 backstop here and the
-        # assumption has to be announced instead.
-        on_missing='warn+assume',
+        # GeoClaw's own format, in meters (#782).  Not 'assume+check' like
+        # topo ASCII: _check_magnitude defines no bound for deformation.  No
+        # warning either, since it could only be answered with
+        # assume_units='m'.
+        on_missing='format-default',
         on_convertible='convert',
         on_unrecognized='raise',
         magnitude_check=False,

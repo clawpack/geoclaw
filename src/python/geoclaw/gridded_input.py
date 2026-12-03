@@ -188,8 +188,8 @@ class NetCDFReader(GriddedReader):
 
         # Explicit variable name override via nc_params (back-compat 'z_var').
         _var_hint = nc_params.get('z_var', None)
-        # Opt-in escape hatch for a file with no 'units'; units are otherwise
-        # required, never silently assumed.
+        # Unit of a file with no 'units', treated as if declared; without it
+        # such a file is read as meters with a warning (#782).
         _assume_units = nc_params.get('assume_units', None)
         # Opt-out of the post-conversion magnitude sanity check.
         _skip_sanity = nc_params.get('skip_sanity_check', False)

@@ -735,10 +735,13 @@ class NetCDFInspector:
 
         Returns the source unit string; the caller (or Fortran, via the
         descriptor ``scale_factor``) converts the data when it is a recognized
-        non-contract unit.  Units are never silently assumed or mixed:
+        non-contract unit.  Only the topo and dtopo inspectors call this, and
+        their contract is a vertical length in meters:
 
-        * missing ``units`` -> ValueError unless ``self.assume_units`` is set
-          (the assumed unit is then treated as if it were declared);
+        * missing ``units`` -> ``self.assume_units`` if set (treated as if it
+          were declared), else the contract unit with a warning (#782: vertical
+          values are effectively always meters, and many real files declare
+          nothing; the topo magnitude check still applies);
         * unrecognized / dimensionally-incompatible unit -> ValueError;
         * recognized non-contract unit (e.g. ``km``) -> returned for conversion
           (a warning is emitted); the caller resolves the scale factor.
@@ -749,12 +752,15 @@ class NetCDFInspector:
 
         if not cf_unit:
             if assume is None:
-                raise ValueError(
+                warnings.warn(
                     f"Variable '{var_name}' in '{self.path}' has no 'units' "
-                    f"attribute.  Units are required and never assumed: add a "
-                    f"CF 'units' attribute (e.g. '{contract}') to the file, or "
-                    f"pass assume_units if you are certain of the units."
+                    f"attribute; assuming '{contract}'.  Add a CF 'units' "
+                    f"attribute to the file, or pass "
+                    f"assume_units='{contract}' to state it and silence this.",
+                    UserWarning,
+                    stacklevel=3,
                 )
+                return contract
             cf_unit = assume  # treat the assumed unit as if declared
 
         if _unit_matches_contract(cf_unit, contract):
@@ -807,10 +813,10 @@ class TopoInspector(NetCDFInspector):
     crop_bounds : tuple of four floats, optional
         (lon_min, lon_max, lat_min, lat_max).
     assume_units : str, optional
-        Explicit escape hatch for a file whose elevation variable has *no*
-        ``units`` attribute.  When given (e.g. ``'m'``), that unit is assumed
-        instead of raising.  This must be set deliberately by the caller;
-        missing units are never silently assumed.
+        Unit of a file whose elevation variable has *no* ``units``
+        attribute, treated as if declared (``'km'`` converts).  Without it
+        such a file is read as meters with a warning; ``'m'`` states that
+        and silences the warning.
     skip_sanity_check : bool, optional
         Skip the post-unit-resolution magnitude sanity check (see
         ``_check_magnitude``).  Escape hatch for exotic-but-valid files;
@@ -901,10 +907,10 @@ class TopoInspector(NetCDFInspector):
 
         Returns the source unit string; the caller (or Fortran, via the
         descriptor ``scale_factor``) converts the data to meters when it is a
-        recognized non-meter unit.  Units are never silently assumed or mixed:
+        recognized non-meter unit:
 
-        * missing ``units`` -> ValueError unless ``assume_units`` was set
-          (the assumed unit is then treated as if it were declared);
+        * missing ``units`` -> ``assume_units`` if set (treated as if it were
+          declared), else meters with a warning;
         * unrecognized / dimensionally-incompatible unit -> ValueError;
         * recognized non-meter unit (e.g. ``km``) -> returned for conversion
           (a warning is emitted).
@@ -1160,8 +1166,8 @@ class DTopoInspector(NetCDFInspector):
         super().__init__(path, crop_bounds)
         self.var_name = var_name
         self.time_reference = time_reference
-        # Explicit escape hatch for a deformation variable with no 'units'
-        # attribute; otherwise missing units raise (units are never assumed).
+        # Unit of a deformation variable with no 'units' attribute, treated
+        # as if declared; without it, meters is assumed with a warning.
         self.assume_units = assume_units
 
     def _check_dtopo_units(self) -> str:
@@ -1258,8 +1264,8 @@ class DTopoInspector(NetCDFInspector):
         Verifies deformation units (meters), records the source unit on
         ``self.source_units``, and stores a ``scale_factor`` in the metadata.
         A recognized non-meter unit yields a scale_factor (applied in memory by
-        ``DTopography.read`` or by Fortran via the descriptor); a missing or
-        unrecognized unit still raises (units are never assumed).
+        ``DTopography.read`` or by Fortran via the descriptor); a missing unit
+        is read as meters with a warning, and an unrecognized one raises.
         """
         if self.var_name is None:
             self.var_name = self._find_dtopo_var_name()
