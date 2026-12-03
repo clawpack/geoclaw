@@ -219,11 +219,11 @@ def test_timedelta_time_axis_converts_correctly(tmp_path):
         # this happens at xr.open_dataset() time is xarray-version-dependent.
         insp.ds = insp.ds.assign_coords(
             time=(np.array([0.0, 0.5, 1.0]) * 1e9).astype("timedelta64[ns]"))
-        t0, dt, mt = insp._compute_time_axis("time")
+        times = insp._compute_time_axis("time")
 
-    assert np.isclose(t0, 0.0)
-    assert np.isclose(dt, 0.5)
-    assert mt == 3
+    assert np.isclose(times["t0"], 0.0)
+    assert np.isclose(times["dt"], 0.5)
+    assert times["mt"] == 3
 
 
 def test_single_time_gives_zero_dt(tmp_path):

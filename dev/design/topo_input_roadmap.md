@@ -518,15 +518,9 @@ failing tests `adb69346`).**
   `key = value` block ended by a blank line; it is a fixed set of keyed lines
   after the entry's settings, each with an `nc_` prefix that marks it as
   netCDF-only and matches Fortran's `nc_*`/`dnc_*` variables (agreed with
-  Randy, 2026-11-30/12-01). Topo: `nc_var_name`, `nc_x_name`, `nc_y_name`,
-  `nc_y_increasing`, `nc_dim_order`, `nc_scale_factor`, `nc_fill_value`,
-  `nc_fill_action`. Dtopo: `nc_var_name`, `nc_x_name`, `nc_y_name`,
-  `nc_time_name`, `nc_y_increasing`, `nc_dim_order`, `nc_scale_factor`,
-  `nc_t0`, `nc_dt`. `nc_t0`/`nc_dt` are needed: Python computes them from
-  the file's CF time axis so Fortran never decodes "seconds since ...". For
-  ASCII dtopo they come from the file header and are not written.
-  `nc_y_increasing` is informational (Fortran detects orientation from the
-  coordinates); whether to keep it is open.
+  Randy, 2026-11-30/12-01). The key sets were then revised (see "netCDF
+  descriptor, revised" below): `nc_y_increasing`, `nc_dim_order`, `nc_t0`
+  and `nc_dt` are gone, and the time axis is read by Fortran.
 - **Fortran checks every key.** One helper reads the next keyed line,
   skipping blank and `#` lines, and stops if the line has no `=:` or a
   different key: "Regenerate topo.data with 'make data'". The helper takes
@@ -542,8 +536,8 @@ failing tests `adb69346`).**
   (window start -95.125 in Fortran, -95.0 in Python, reproduced on
   `e3bd0ec5`). Fortran now keeps a separate "align set" flag per entry.
 - **Strings are quoted, logicals are `T`/`F`.** A quoted string survives a
-  list-directed read, so `'y,x' =: nc_dim_order` keeps its comma; a quote inside a
-  path is doubled.
+  list-directed read, so a comma or space in a name or units string
+  survives; a quote inside a path is doubled.
 - **`lon_wrap_offset` is a per-entry line for every type,** after
   `negate_z`, instead of a descriptor key: 0 for ASCII (Fortran stops on a
   nonzero value for ASCII, which is not implemented yet) and the split
@@ -645,12 +639,24 @@ since nothing could tell that it went stale.
   `time_offset` depends on the file's first time value (stale if the times
   change) and it checks neither its units nor the dimension order. Bring it
   to this rule when met moves to the keyed notation.
-- **Verification:** the 11 end-to-end cases bitwise identical against the
-  `nc_` rename; Fortran-side tests that the times logged in `fort.geo` are
-  right for an hours axis, a third-party datetime axis, a GeoClaw-written
-  axis starting at 30 s, and an explicit `time_reference`; and that Fortran
-  stops when a file's `units` or time `units` is edited after `make data`,
-  and when its times are made non-uniform after `make data`.
+- **Verification (2026-12-03; failing tests `6fff846a`):**
+  - *End to end:* the 11 cases above, each with its own Python writer and
+    netCDF build, against the `nc_` rename (`991ebdb7`): `fort.q`, `fort.a`
+    and `fort.t` **bitwise identical in all 11**; the netCDF dtopo case logs
+    `t0, tf, dt` = 0, 0.5, 0.5, now computed by Fortran from the file.
+  - *Fortran reads the time axis* (`test_topo_descriptor_crop.py`): the
+    times in `fort.geo` are right for a seconds axis, an "hours since" axis
+    (t = 0 at its first time, dt 1800 s), a GeoClaw-written axis starting at
+    30 s (kept), and an explicit `time_reference` (shifted by 60 s).
+  - *Stale files stop:* editing the dZ `units`, the time `units`, or a topo
+    file's `units` after `make data` stops with "changed since make data";
+    making the times non-uniform after `make data` stops. Before this
+    change the non-uniform case ran silently with the stale `t0`/`dt`.
+  - *Python:* the inspector, writer, `DTopography.read` and
+    `DTopoFile.time_reference` tests; the full suite passes (830 tests, with
+    the regression runs). The two netCDF goldens changed in their
+    descriptor lines only (`nc_y_increasing`/`nc_dim_order` replaced by
+    `nc_units`).
 
 **ASCII and netCDF (Kyle, 2026-10-22).** The windowing logic and the names
 apply to both formats wherever it makes sense, and any difference has to be
