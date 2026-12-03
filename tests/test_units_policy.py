@@ -147,11 +147,38 @@ def _write_ascii_topo(path, scale=1.0):
 
 @pytest.mark.netcdf
 @pytest.mark.parametrize("key", [_row_param("topo_netcdf")])
-def test_missing_units_raises_topo_netcdf(key, tmp_path):
+def test_missing_units_assumes_meters_and_warns_topo_netcdf(key, tmp_path):
+    """#782: vertical topo values are effectively always meters, and many
+    real files (NCEI CUDEM tiles) carry no units.  Assume meters and say so,
+    since a netCDF file could have declared them."""
     pytest.importorskip("xarray")
     path = _write_nc_topo(tmp_path / "no_units.nc", None)
-    with pytest.raises(ValueError, match="no 'units' attribute"):
-        _read_nc_topo(path)
+    with pytest.warns(UserWarning, match="no 'units' attribute; assuming 'm'"):
+        t = _read_nc_topo(path)
+    assert float(np.nanmin(t.Z)) == pytest.approx(-1000.0)
+
+
+@pytest.mark.netcdf
+def test_missing_units_topo_netcdf_is_still_magnitude_checked(tmp_path):
+    """The assumption is backed by rule 5: a file in cm with no units is
+    caught by the magnitude check, not read 100x too deep."""
+    pytest.importorskip("xarray")
+    path = _write_nc_topo(tmp_path / "no_units_cm.nc", None, scale=100.0)
+    with pytest.raises(ValueError, match="(?i)implausible range"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            _read_nc_topo(path)
+
+
+@pytest.mark.netcdf
+def test_assume_units_m_silences_missing_units_topo_netcdf(tmp_path):
+    """Stating meters is how a user acknowledges the assumption."""
+    pytest.importorskip("xarray")
+    path = _write_nc_topo(tmp_path / "no_units.nc", None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        t = _read_nc_topo(path, assume_units="m")
+    assert float(np.nanmin(t.Z)) == pytest.approx(-1000.0)
 
 
 @pytest.mark.parametrize("key", [_row_param("topo_ascii")])
@@ -242,8 +269,20 @@ def test_csv_heading_units_are_applied(key):
 
 
 @pytest.mark.parametrize("key", [_row_param("dtopo_ascii")])
-def test_missing_units_is_not_silent_ascii_dtopo(key, tmp_path):
-    """ASCII dtopo has no way to declare or override deformation units."""
+def test_ascii_dtopo_reads_meters_silently(key, tmp_path):
+    """#782: ASCII dtopo cannot declare units, so meters is the format's unit,
+    as for ASCII topo.  A warning on every read could only be answered with
+    assume_units='m', so there is none."""
+    path = _write_ascii_dtopo(tmp_path / "d.tt3")
+    dt = dtopotools.DTopography()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        dt.read(str(path), dtopo_type=3)
+    assert float(np.nanmax(dt.dZ)) == pytest.approx(2.0)
+
+
+def test_ascii_dtopo_offers_assume_units():
+    """Another unit can still be stated (rule 2)."""
     import inspect
     params = inspect.signature(dtopotools.DTopography.read).parameters
     assert "assume_units" in params, (
@@ -252,7 +291,7 @@ def test_missing_units_is_not_silent_ascii_dtopo(key, tmp_path):
 
 @pytest.mark.netcdf
 @pytest.mark.parametrize("key", [_row_param("dtopo_netcdf_dz")])
-def test_missing_units_raises_dtopo_dz(key, tmp_path):
+def test_missing_units_assumes_meters_and_warns_dtopo_dz(key, tmp_path):
     pytest.importorskip("xarray")
     from clawpack.geoclaw import netcdf_utils as ncutils
     netCDF4 = pytest.importorskip("netCDF4")
@@ -276,9 +315,10 @@ def test_missing_units_raises_dtopo_dz(key, tmp_path):
         # deliberately no units attribute on dz
         ds.Conventions = "CF-1.8"
 
-    with pytest.raises(ValueError, match="no 'units' attribute"):
+    with pytest.warns(UserWarning, match="no 'units' attribute; assuming 'm'"):
         with ncutils.DTopoInspector(str(path)) as insp:
-            insp.inspect_dtopo()
+            meta = insp.inspect_dtopo()
+    assert meta.scale_factor == 1.0
 
 
 @pytest.mark.netcdf
@@ -503,15 +543,6 @@ def _write_ascii_dtopo(path, scale=1.0):
     return path
 
 
-def test_ascii_dtopo_warns_when_units_are_unstated(tmp_path):
-    """No magnitude bound exists for deformation, so the assumption is the
-    only thing standing between a cm file and a 100x error -- say so."""
-    path = _write_ascii_dtopo(tmp_path / "d.tt3")
-    dt = dtopotools.DTopography()
-    with pytest.warns(UserWarning, match="(?i)assuming 'm'|No units declared"):
-        dt.read(str(path), dtopo_type=3)
-
-
 def test_ascii_dtopo_assume_units_converts_and_silences(tmp_path):
     """Stating the units both converts and removes the warning."""
     path = _write_ascii_dtopo(tmp_path / "d.tt3", scale=100.0)  # 200 cm
@@ -528,3 +559,63 @@ def test_ascii_dtopo_rejects_unrecognized_assume_units(tmp_path):
     dt = dtopotools.DTopography()
     with pytest.raises(ValueError, match="(?i)unrecognized assume_units"):
         dt.read(str(path), dtopo_type=3, assume_units="furlongs")
+
+
+# ===========================================================================
+# #782 -- `make data` accepts netCDF topo and dtopo files with no units
+#
+# v5.14.0 never checked units, so these files worked; the strict rule that
+# came after it made `make data` fail on them.  These go through the same
+# writers `make data` uses.
+# ===========================================================================
+
+def _write_nc_dtopo_no_units(path):
+    """A netCDF dtopo file whose deformation has no units attribute."""
+    netCDF4 = pytest.importorskip("netCDF4")
+    x = np.linspace(-100.0, -99.0, 5)
+    y = np.linspace(20.0, 21.0, 5)
+    t = np.array([0.0, 1.0])
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("lon", x.size)
+        ds.createDimension("lat", y.size)
+        ds.createDimension("time", t.size)
+        v = ds.createVariable("lon", "f8", ("lon",)); v[:] = x
+        v.units = "degrees_east"; v.standard_name = "longitude"
+        v = ds.createVariable("lat", "f8", ("lat",)); v[:] = y
+        v.units = "degrees_north"; v.standard_name = "latitude"
+        v = ds.createVariable("time", "f8", ("time",)); v[:] = t
+        v.units = "seconds"
+        v = ds.createVariable("dz", "f8", ("time", "lat", "lon"))
+        v[:] = np.zeros((t.size, y.size, x.size))
+        ds.Conventions = "CF-1.8"
+    return path
+
+
+@pytest.mark.netcdf
+def test_make_data_accepts_netcdf_topo_without_units(tmp_path):
+    pytest.importorskip("xarray")
+    import clawpack.geoclaw.data as geodata
+    path = _write_nc_topo(tmp_path / "no_units.nc", None)
+    entry = topotools.TopoFile()
+    entry.path = str(path)
+    entry.topo_type = 4
+    topo_data = geodata.TopographyData()
+    topo_data.topofiles = [entry]
+    with pytest.warns(UserWarning, match="assuming 'm'"):
+        topo_data.write(out_file=tmp_path / "topo.data")
+    assert (tmp_path / "topo.data").exists()
+
+
+@pytest.mark.netcdf
+def test_make_data_accepts_netcdf_dtopo_without_units(tmp_path):
+    pytest.importorskip("xarray")
+    import clawpack.geoclaw.data as geodata
+    path = _write_nc_dtopo_no_units(tmp_path / "dt.nc")
+    entry = dtopotools.DTopoFile()
+    entry.path = str(path)
+    entry.dtopo_type = 4
+    dtopo_data = geodata.DTopoData()
+    dtopo_data.dtopofiles = [entry]
+    with pytest.warns(UserWarning, match="assuming 'm'"):
+        dtopo_data.write(out_file=tmp_path / "dtopo.data")
+    assert (tmp_path / "dtopo.data").exists()

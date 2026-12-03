@@ -141,15 +141,16 @@ def test_units_unrecognised_raises(topo_file_factory):
             insp.inspect_topo()
 
 
-def test_units_missing_raises(topo_file_factory):
+def test_units_missing_assumes_meters_and_warns(topo_file_factory):
     """
-    A variable with no units attribute raises ValueError -- units are required
-    and never silently assumed to be meters.
+    A variable with no units attribute is read as meters, with a warning
+    (#782; see dev/design/units_policy.md, rule 1).
     """
     path = topo_file_factory(units="")   # empty string → no 'units' attr written
     with TopoInspector(path, var_name="z") as insp:
-        with pytest.raises(ValueError, match="no 'units'"):
-            insp.inspect_topo()
+        with pytest.warns(UserWarning, match="no 'units' attribute; assuming 'm'"):
+            meta = insp.inspect_topo()
+    assert meta.source_units == "m"
 
 
 def test_units_missing_assume_units_opt_in(topo_file_factory):
