@@ -57,7 +57,7 @@ FC = ${CLAW_MPIFC}
 # How many MPI processes to use:
 BOUSS_MPI_PROCS ?= 6
 
-EXE = $(PWD)/xgeoclaw
+EXE = $(PWD)/xgeoclaw_petsc
 RUNEXE="${CLAW_MPIEXEC} -n ${BOUSS_MPI_PROCS}"
 SETRUN_FILE = setrun_petsc.py     # File containing function to make data
 OUTDIR = _output                  # Directory for output

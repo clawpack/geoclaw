@@ -23,6 +23,9 @@ To use the new version: Modify setrun.py to set
     rundata.bouss_data.bouss_solver = 1 
 In this case a standard GeoClaw Makefile can be used to compile.
 
+The example in the radial_flat subdirectory has this modification to
+setrun.py and ths standard Makefile
+
 
 To use the original PETSc / MPI version: 
 
@@ -32,7 +35,11 @@ In this case a nonstandard Makefile must be used to compile, as in previous
 versions, e.g. in the radial_flat example you must use:
     make new -f Makefile_petsc
     make .output -f Makefile_petsc
-to compile and run.
+to compile and run.  (This uses setrun_petsc.py to set the solver.)
+
+When you want to switch back to the non-PETSc version it might be best to do:
+    make new
+to make sure everything is compiled with PETSc.
 
 Running these codes requires PETSc  Version 3.23 (or later) in order to use
 OpenMP along with MPI.  Some flags have to be set as environment variables
@@ -63,7 +70,27 @@ at the command line to see how various options are set and to check that
 they look correct (or help debug if the code does not run).
 This is an enhancement of the 'make check' option added to the common
 Makefile for all Clawpack applications in v5.12.0, and should produce
-something like this:
+something like what is shown below...
+
+For the new default option in radial_flat:
+
+'make check' produces:
+
+===================
+CLAW = /Users/rjl/git/clawpack
+OMP_NUM_THREADS = 6
+RUNEXE =
+EXE = /Users/rjl/git/clawpack/geoclaw/examples/bouss/radial_flat/xgeoclaw
+FC = gfortran
+FFLAGS = -O2 -fopenmp
+LFLAGS = -O2 -fopenmp
+OUTDIR = _output
+PLOTDIR = _plots
+===================
+
+For the version that uses PETSc:
+
+'make check -f Makefile_petsc' produces:
 
 ===================
 CLAW = /Users/rjl/git/clawpack
@@ -72,9 +99,10 @@ BOUSS_MPI_PROCS = 6
 PETSC_OPTIONS=-options_file /Users/rjl/git/clawpack/geoclaw/examples/bouss/petscMPIoptions
 PETSC_DIR = /Users/rjl/git/Clones/petsc
 PETSC_ARCH = arch-darwin-c-opt
+INCLUDE = /Users/rjl/git/Clones/petsc/include /Users/rjl/git/Clones/petsc/arch-darwin-c-opt/include
 CLAW_MPIEXEC = mpiexec
 RUNEXE = mpiexec -n 6
-EXE = /Users/rjl/git/clawpack/geoclaw/examples/bouss/radial_flat/xgeoclaw
+EXE = /Users/rjl/git/clawpack/geoclaw/examples/bouss/radial_flat/xgeoclaw_petsc
 CLAW_MPIFC = mpif90
 FC = mpif90
 FFLAGS = -O2 -fopenmp -DHAVE_PETSC -ffree-line-length-none
@@ -82,4 +110,3 @@ LFLAGS = -L/Users/rjl/git/Clones/petsc/arch-darwin-c-opt/lib -lpetsc -fopenmp
 OUTDIR = _output
 PLOTDIR = _plots
 ===================
-
