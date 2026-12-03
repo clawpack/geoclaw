@@ -42,6 +42,7 @@ workflow in a `setrun.py` file would do the following:
 
 import sys
 import argparse
+import difflib
 
 import numpy as np
 
@@ -205,6 +206,31 @@ class Storm(object):
     met_fill_action = _gridded_delegate("met_fill_action")
     met_time_offset = _gridded_delegate("met_time_offset")
     met_variable_map = _gridded_delegate("met_variable_map")
+
+    # ==========================================================================
+    #  Attribute names
+    #
+    # The settings above are checked by the object they forward to (for the
+    # gridded ones, GriddedMetForcing refuses bad crops and shifts).  A name
+    # that only *looks* like a setting would bypass that and be stored and
+    # ignored, so it is refused here.  Other new names are allowed: Storm is
+    # the public compatibility class and user code may attach its own.
+    _internal_names = frozenset({'track', 'parametric', 'gridded'})
+
+    def __setattr__(self, name, value):
+        if (name not in self._internal_names
+                and name not in self.__dict__
+                and not hasattr(type(self), name)):
+            settings = [n for klass in type(self).__mro__
+                        for n, v in vars(klass).items()
+                        if isinstance(v, property)]
+            close = difflib.get_close_matches(name, settings, n=1,
+                                              cutoff=0.8)
+            if close:
+                raise AttributeError(
+                    f"Storm has no setting {name!r}; did you mean "
+                    f"{close[0]!r}? Setting it would be stored and ignored.")
+        object.__setattr__(self, name, value)
 
     # ==========================================================================
     #  Adoption helpers (keep the wrapper's object graph consistent post-read)
