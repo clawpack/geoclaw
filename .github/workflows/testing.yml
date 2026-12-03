@@ -59,7 +59,7 @@ jobs:
         python-version: ${{ matrix.python-version }}
 
     - name: Set up compilers
-      uses: fortran-lang/setup-fortran@v1.11.0
+      uses: fortran-lang/setup-fortran@v1.11.2
       id: setup-fortran
       with:
         compiler: ${{ matrix.toolchain.compiler }}
@@ -130,7 +130,7 @@ jobs:
         python-version: ${{ matrix.python-version }}
 
     - name: Set up compilers
-      uses: fortran-lang/setup-fortran@v1.11.0
+      uses: fortran-lang/setup-fortran@v1.11.2
       id: setup-fortran
       with:
         compiler: ${{ matrix.toolchain.compiler }}
