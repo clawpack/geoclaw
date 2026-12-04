@@ -27,6 +27,7 @@ fgframenos = range(1,5)  # frames of fgout solution to write to netCDF file
 
 # Instantiate object for reading fgout frames:
 fgout_grid = fgout_tools.FGoutGrid(fgno, outdir, format) 
+fgout_grid.read_fgout_grids_data()
 
 fgout_frames = []
 for fgframeno in fgframenos:
