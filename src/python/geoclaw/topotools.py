@@ -1031,9 +1031,6 @@ class Topography(object):
          - *z_shift* (float) - added to the values, after *negate_z*.
          - *negate_z* (bool) - flip the sign of the values.
 
-        These settings act on this read only; none is stored on the object.
-        A file listed in ``setrun.py`` carries them on a :class:`TopoFile`,
-        whose ``read()`` calls this with them.
          - *nc_params* (dict) - options for NetCDF (`topo_type=4`) reading:
 
              - `z_var` (str): name of the elevation variable, if it cannot be
@@ -1047,7 +1044,12 @@ class Topography(object):
                converted to meters on read, with a warning; an unrecognized
                unit raises.  See `dev/design/units_policy.md`.
 
-        The first three might have already been set when instatiating object.
+        The first three attributes (`path`, `topo_type`, `unstructured`)
+        might have already been set when instatiating the object.
+
+        Other settings act on this read only; none is stored on the object.
+        A file listed in ``setrun.py`` carries them on a :class:`TopoFile`,
+        whose ``read()`` calls this function with those attributes passed in.
 
         """
 
