@@ -517,9 +517,11 @@ class DTopography(object):
          - *dtopo_type* (int) - Type of topography file to read.  Default is 3
             if not specified or apparent from file extension.
          - *time_reference* - for a NetCDF (dtopo_type=4) file whose time axis
-            is CF datetime ("<unit> since <date>"), the reference epoch that
-            defines simulation t=0.  If omitted, the file's own CF reference
-            epoch is used (so a file written with a time_reference round-trips).
+            is CF datetime ("<unit> since <date>"), the date of simulation
+            t=0.  If omitted, the file decides, as in Fortran: a file written
+            by ``DTopography.write`` (marked ``geoclaw_time_reference``) keeps
+            its times, and any other dated axis starts at its first time.
+            See ``DTopoFile``.
          - *assume_units* (str) - unit of the deformation values, treated as if
             the file had declared it, so ``assume_units="cm"`` also converts.
             ASCII dtopo (types 1/2/3) has no field in which to declare units, so
@@ -957,10 +959,11 @@ class DTopography(object):
         data are normalized to the in-memory layout dZ(time, lat, lon) with
         latitude ascending.
 
-        *time_reference* pins simulation t=0 for a CF datetime time axis; when
-        omitted, the file's own CF reference epoch (from its "<unit> since
-        <date>" units) is adopted, so a file written with a time_reference
-        round-trips to the same simulation-relative times.
+        *time_reference* pins simulation t=0 for a CF datetime time axis.
+        When omitted, a file written by ``DTopography.write`` (marked
+        ``geoclaw_time_reference``) keeps its times, so it round-trips, and
+        any other dated axis starts at its first time.  The date of t=0 is
+        recorded on ``self.time_reference``.
         """
         import pandas as pd
 
