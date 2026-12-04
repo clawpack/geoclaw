@@ -7,12 +7,13 @@ CLAWMAKE = $(CLAW)/clawutil/src/Makefile.common
 #   make .help
 # at the unix prompt.
 
+# This example requires netCDF you may need to `make new` to recompile.
 
 # Adjust these variables if desired:
 # ----------------------------------
 
-CLAW_PKG = geoclaw                  # Clawpack package to use
-EXE = xgeoclaw                 # Executable to create
+CLAW_PKG = geoclaw             # Clawpack package to use
+EXE = xgeoclaw_netcdf          # Executable to create (compiled with netCDF)
 SETRUN_FILE = setrun.py        # File containing function to make data
 OUTDIR = _output               # Directory for output
 SETPLOT_FILE = setplot.py      # File containing function to set plots
