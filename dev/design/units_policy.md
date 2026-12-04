@@ -1,8 +1,9 @@
 # GeoClaw units policy
 
-**Status:** stated and enforced as of PR B1. The table below is generated from
-`UNITS_POLICY` in `src/python/geoclaw/units.py` and verified against the real
-readers by `tests/test_units_policy.py`.
+**Status:** stated and enforced as of PR B1; rule 1 relaxed for vertical topo
+and dtopo values by #782 (2026-12-03), before v5.15. The table below is
+generated from `UNITS_POLICY` in `src/python/geoclaw/units.py` and verified
+against the real readers by `tests/test_units_policy.py`.
 
 ## Why this document exists
 
@@ -20,8 +21,15 @@ document cannot disagree with the registry.
 
 ## The rules
 
-1. **Units must be declared in the file.** They are never silently assumed. A
-   file with no declaration is an error, not a guess.
+1. **Units must be declared in the file, except vertical topo and dtopo
+   values, which are assumed to be meters.** A netCDF topo or dtopo file with
+   no `units` on its elevation or deformation is read as meters, with a
+   warning, since the file could have declared them. An ASCII file cannot, so
+   it is read as meters without one. Everything else (met fields, time axes,
+   horizontal coordinates) must be declared or is announced when assumed.
+   Why the exception (#782): vertical topography and deformation are
+   effectively always in meters, many real files (NCEI CUDEM tiles among them)
+   declare nothing, and v5.14.0 read those files without complaint.
 2. **Overriding is explicit.** `assume_units` (NetCDF) and `input_units`
    (subfault files) mean "treat the file as if it had declared this". They are
    the only way to supply units GeoClaw cannot read from the file.
@@ -67,12 +75,13 @@ NetCDF go down the same path.
 
 **The two ASCII rows differ from each other, and the table shows it.** Topo
 ASCII is `assume+check`: meters is assumed and rule 5 catches a gross error.
-Dtopo ASCII is `warn+assume`, because `_check_magnitude` defines **no bound for
-deformation** -- there is no rule-5 backstop there, so the assumption is
-announced instead. Pass `assume_units='m'` to state it deliberately and silence
-the warning.
+Dtopo ASCII is `format-default`: GeoClaw's own dtopo format is in meters, read
+without a warning (#782). Before #782 it warned on every read, but the only
+answer to that warning was `assume_units='m'`. The cost: `_check_magnitude`
+defines **no bound for deformation**, so a dtopo file in cm read as meters is
+not caught.
 
-Defining a deformation bound would let dtopo ASCII reach `assume+check` too. It
+Defining a deformation bound would let dtopo ASCII reach `assume+check`. It
 needs a defensible physical limit on coseismic displacement, which is a
 judgement about earthquake physics rather than about code, so it is left open
 rather than guessed at.
@@ -91,11 +100,11 @@ Do not edit it by hand -- edit `UNITS_POLICY` instead.
 <!-- BEGIN GENERATED TABLE -->
 | Path | Contract | Declared in file | Override | Missing | Non-contract | Unrecognized | Magnitude | Conforms |
 |---|---|---|---|---|---|---|---|---|
-| `Topography.read (topo_type=4)` | m | yes | assume_units (str) | raise | convert+warn | raise | yes | yes |
+| `Topography.read (topo_type=4)` | m | yes | assume_units (str) | warn+assume | convert+warn | raise | yes | yes |
 | `Topography.read (topo_type=1,2,3)` | m | no | assume_units (str) | assume+check | convert | raise | yes | yes |
-| `DTopoInspector (deformation)` | m | yes | assume_units (str) | raise | convert+warn | raise | no | yes |
+| `DTopoInspector (deformation)` | m | yes | assume_units (str) | warn+assume | convert+warn | raise | no | yes |
 | `DTopoInspector (time axis)` | s | yes | none | warn+assume | convert | raise | no | yes |
-| `DTopography.read (dtopo_type=1,2,3)` | m | no | assume_units (str) | warn+assume | convert | raise | no | yes |
+| `DTopography.read (dtopo_type=1,2,3)` | m | no | assume_units (str) | format-default | convert | raise | no | yes |
 | `MetInspector (wind, pressure)` | m/s, Pa | yes | assume_units (dict; bool deprecated), format_units (dict) | raise | convert+warn | raise | yes | yes |
 | `Fault.read (columnar subfault files)` | m, Pa | no | input_units (dict) | warn+assume | convert | raise | no | yes |
 | `CSVFault.read (units in column headings)` | m, Pa | yes | input_units (dict), overrides the heading | warn+assume | convert | raise | no | yes |

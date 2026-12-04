@@ -1038,9 +1038,9 @@ class Topography(object):
              - `assume_units` (str): unit to assume for the elevation variable
                when the file has **no** `units` attribute (e.g. `"m"`), treated
                as if the file had declared it -- so `assume_units="km"` also
-               converts.  Units are otherwise required and never silently
-               assumed: a file whose elevation variable lacks `units` raises
-               `ValueError`.  A *recognized* non-meter unit (e.g. `km`) is
+               converts.  Without it, such a file is read as meters with a
+               warning; `assume_units="m"` states that and silences the
+               warning.  A *recognized* non-meter unit (e.g. `km`) is
                converted to meters on read, with a warning; an unrecognized
                unit raises.  See `dev/design/units_policy.md`.
 
