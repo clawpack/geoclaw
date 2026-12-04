@@ -34,11 +34,16 @@ TOPO_HEADER = ["topo_missing", "test_topography", "ntopofiles"]
 ENTRY = ["crop_extent", "coarsen", "buffer", "align", "x_shift", "y_shift",
          "z_shift", "negate_z", "lon_wrap_offset"]
 TOPO_ENTRY = ["topo_path", "topo_type"] + ENTRY
-TOPO_NC = ["var_name", "x_name", "y_name", "y_increasing", "dim_order",
-           "scale_factor", "fill_value", "fill_action"]
+# netCDF-only lines carry an nc_ prefix (matches Fortran's nc_* variables).
+# Only names, unit conversions (each with the attribute it came from) and
+# simulation choices: nothing derived from the file's data (roadmap §2.8,
+# "netCDF descriptor, revised").
+TOPO_NC = ["nc_var_name", "nc_x_name", "nc_y_name", "nc_units",
+           "nc_scale_factor", "nc_fill_value", "nc_fill_action"]
 DTOPO_ENTRY = ["dtopo_path", "dtopo_type"] + ENTRY
-DTOPO_NC = ["var_name", "x_name", "y_name", "time_name", "y_increasing",
-            "dim_order", "scale_factor", "t0", "dt"]
+DTOPO_NC = ["nc_var_name", "nc_x_name", "nc_y_name", "nc_time_name",
+            "nc_units", "nc_scale_factor", "nc_time_units", "nc_time_scale",
+            "nc_time_offset"]
 
 
 def _keyed_lines(path):
@@ -174,13 +179,12 @@ def test_align_through_the_origin_is_written(tmp_path):
 
 
 def test_netcdf_strings_are_quoted_and_logicals_are_t_f(tmp_path):
-    """dim_order 'y,x' must survive a list-directed Fortran read, where a bare
-    comma ends the value."""
+    """Strings are quoted so a comma or space survives a list-directed
+    Fortran read."""
     _, nc = _topo_files(tmp_path)
     v = _values(_write_topo(tmp_path, [[4, str(nc)]]))
-    assert v["var_name"] == "'z'"
-    assert v["dim_order"] == "'y,x'"
-    assert v["y_increasing"] in ("T", "F")
+    assert v["nc_var_name"] == "'z'"
+    assert v["nc_units"] == "'m'"
     assert v["negate_z"] == "F"
     assert float(v["lon_wrap_offset"]) == 0.0
 
@@ -196,7 +200,7 @@ def test_netcdf_fill_value_none_when_absent(tmp_path):
     nofill = tmp_path / "nofill.nc"
     ds.to_netcdf(nofill)
     v = _values(_write_topo(tmp_path, [[4, str(nofill)]]))
-    assert v["fill_value"] == "None"
+    assert v["nc_fill_value"] == "None"
 
 
 def test_wrapped_entries_carry_lon_wrap_offset_in_the_entry(tmp_path):
@@ -223,6 +227,61 @@ def test_wrapped_entries_carry_lon_wrap_offset_in_the_entry(tmp_path):
     offsets = sorted(float(v) for k, v in _keyed_lines(out)
                      if k == "lon_wrap_offset")
     assert offsets == [0.0, 360.0]
+
+
+def test_dtopo_netcdf_time_lines(tmp_path):
+    """The time axis stays in the file: dtopo.data has its name, its units
+    attribute, seconds per unit, and the offset (None: Fortran applies the
+    default t = 0 rule from the file)."""
+    _, dnc = _dtopo_files(tmp_path)
+    v = _values(_write_dtopo(tmp_path, [[4, str(dnc)]]))
+    assert v["nc_time_name"] == "'time'"
+    assert v["nc_time_units"] == "'seconds'"
+    assert float(v["nc_time_scale"]) == 1.0
+    assert v["nc_time_offset"] == "None"
+    assert v["nc_units"] == "'meters'"
+
+
+def _datetime_dtopo(tmp_path, first=30.0, reference="2011-03-11T05:46:00"):
+    x = np.linspace(-99.0, -81.0, 5)
+    y = np.linspace(21.0, 29.0, 5)
+    X, Y = np.meshgrid(x, y)
+    d = dtopotools.DTopography()
+    d.x, d.y, d.X, d.Y = x, y, X, Y
+    d.times = np.array([first, first + 30.0])
+    d.dZ = np.zeros((2, 5, 5))
+    d.time_reference = reference
+    path = tmp_path / "dated.nc"
+    d.write(str(path), dtopo_type=4)
+    return path
+
+
+def test_datetime_dtopo_reaches_make_data(tmp_path):
+    """A file from DTopography.write(time_reference=...) used to fail at
+    make data ("decodes to datetimes; pass time_reference")."""
+    pytest.importorskip("netCDF4")
+    dnc = _datetime_dtopo(tmp_path)
+    v = _values(_write_dtopo(tmp_path, [[4, str(dnc)]]))
+    assert v["nc_time_units"] == "'seconds since 2011-03-11T05:46:00'"
+    assert v["nc_time_offset"] == "None"
+
+
+def test_dtopo_file_time_reference_sets_the_offset(tmp_path):
+    pytest.importorskip("netCDF4")
+    dnc = _datetime_dtopo(tmp_path)
+    entry = dtopotools.DTopoFile(str(dnc), 4,
+                                 time_reference="2011-03-11T05:45:00")
+    v = _values(_write_dtopo(tmp_path, [entry]))
+    assert float(v["nc_time_offset"]) == 60.0
+
+
+def test_time_reference_on_an_ascii_dtopo_raises(tmp_path):
+    """ASCII dtopo has t0 in its header; there is no date to refer to."""
+    dtt3, _ = _dtopo_files(tmp_path)
+    entry = dtopotools.DTopoFile(str(dtt3), 3,
+                                 time_reference="2011-03-11T05:46:00")
+    with pytest.raises(ValueError, match="time_reference"):
+        _write_dtopo(tmp_path, [entry])
 
 
 # --------------------------------------------------------------------------

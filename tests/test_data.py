@@ -246,11 +246,15 @@ def test_dtopo_data_netcdf_descriptor(tmp_path):
         m = re.search(r"^(.*?)\s+=:\s+%s\b" % key, text, flags=re.M)
         assert m, key
         return m.group(1).strip()
-    assert value("var_name") == "'dz'"
-    assert value("x_name") == "'lon'"
-    assert value("y_name") == "'lat'"
-    assert float(value("t0")) == 0.0
-    assert float(value("dt")) == 0.5
+    assert value("nc_var_name") == "'dz'"
+    assert value("nc_x_name") == "'lon'"
+    assert value("nc_y_name") == "'lat'"
+    # The time axis stays in the file: only how to convert it is written.
+    assert value("nc_time_name") == "'time'"
+    assert value("nc_time_units") == "'seconds'"
+    assert float(value("nc_time_scale")) == 1.0
+    assert value("nc_time_offset") == "None"
+    assert "nc_t0" not in text and "nc_dt" not in text
 
     # The reader still parses the file (descriptor lines are skipped).
     read_back = clawpack.geoclaw.data.DTopoData()

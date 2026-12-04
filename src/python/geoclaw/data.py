@@ -751,7 +751,9 @@ class TopographyData(clawpack.clawutil.data.ClawData):
                                         source_units=src_units,
                                         scale_factor=scale,
                                         fill_action='abort',
-                                        lon_wrap_offset=0.0)))
+                                        lon_wrap_offset=0.0,
+                                        units_attr=_ncutils._units_attr(
+                                            insp.ds[insp.var_name]))))
                     continue
 
                 # Cross-seam (or wholly off-seam) crop: one entry per side,
@@ -891,10 +893,9 @@ class TopographyData(clawpack.clawutil.data.ClawData):
             offset = 0.0
             if reader.peek() == 'crop_extent':        # 2D: settings lines
                 offset = _read_settings(reader, entry)
-            if abs(entry.topo_type) == 4 and reader.peek() == 'var_name':
-                for key in ('var_name', 'x_name', 'y_name', 'y_increasing',
-                            'dim_order', 'scale_factor', 'fill_value',
-                            'fill_action'):
+            if abs(entry.topo_type) == 4 and reader.peek() == 'nc_var_name':
+                from clawpack.geoclaw import netcdf_utils as _ncutils
+                for key in _ncutils.TOPO_DESCRIPTOR_KEYS:
                     reader.take(key)
             if (previous is not None and entry == previous[0]
                     and offset != previous[1]):
@@ -1177,12 +1178,18 @@ class DTopoData(clawpack.clawutil.data.ClawData):
 
             # For NetCDF (type 4), inspect first: the entry's lon_wrap_offset
             # line comes from the file, and the descriptor lines that follow
-            # carry the time axis as (t0, dt) in simulation seconds.
+            # say how Fortran converts the file's time axis (roadmap §2.8).
             _meta = None
+            if abs(d.dtopo_type) != 4 and d.time_reference is not None:
+                raise ValueError(
+                    f"time_reference is set for {d.path}, but it applies "
+                    f"only to netCDF dtopo (dtopo_type=4) with a dated time "
+                    f"axis; an ASCII file's header gives t0 directly.")
             if abs(d.dtopo_type) == 4:
                 from clawpack.geoclaw import netcdf_utils as _ncutils
                 from clawpack.geoclaw.topotools import extract_datum
-                with _ncutils.DTopoInspector(fname) as _insp:
+                with _ncutils.DTopoInspector(
+                        fname, time_reference=d.time_reference) as _insp:
                     # A recognized non-meter deformation unit yields a
                     # scale_factor Fortran applies on read.
                     _meta = _insp.inspect_dtopo()
@@ -1234,10 +1241,9 @@ class DTopoData(clawpack.clawutil.data.ClawData):
                           int(reader.take('dtopo_type')))
             if reader.peek() == 'crop_extent':        # 2D: settings lines
                 _read_settings(reader, d)
-            if abs(d.dtopo_type) == 4 and reader.peek() == 'var_name':
-                for key in ('var_name', 'x_name', 'y_name', 'time_name',
-                            'y_increasing', 'dim_order', 'scale_factor',
-                            't0', 'dt'):
+            if abs(d.dtopo_type) == 4 and reader.peek() == 'nc_var_name':
+                from clawpack.geoclaw import netcdf_utils as _ncutils
+                for key in _ncutils.DTOPO_DESCRIPTOR_KEYS:
                     reader.take(key)
             self.dtopofiles.append(d)
         self.dt_max_dtopo = float(reader.take('dt_max_dtopo'))

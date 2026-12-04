@@ -908,7 +908,7 @@ def test_write_netcdf_descriptor_after_preprocessing_lines(tmp_path):
 
     raw = out.read_text()
     # negate_z must appear before var_name (descriptor key)
-    assert raw.index("negate_z") < raw.index("var_name")
+    assert raw.index("negate_z") < raw.index("nc_var_name")
 
 
 def test_write_ntopofiles_matches_list_length(tmp_path, tt2_path):

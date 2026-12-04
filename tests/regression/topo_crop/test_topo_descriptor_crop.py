@@ -855,3 +855,157 @@ def test_align_through_the_origin_reaches_fortran(tmp_path, netcdf_xgeoclaw):
         (tmp_path / "fort.geo").read_text())
     assert len(windows) == 1, windows
     assert float(windows[0][0]) == pytest.approx(x0_python)
+
+
+# ===========================================================================
+# The netCDF dtopo time axis is read by Fortran (roadmap §2.8, "netCDF
+# descriptor, revised").  dtopo.data carries only how to convert the file's
+# times (nc_time_scale, nc_time_offset) and the units strings they were
+# derived from; Fortran stops if the file changed since make data.  Each case
+# checks the times Fortran logs to fort.geo, not just that the run survived.
+# ===========================================================================
+
+_DTOPO_TIMES = re.compile(
+    r"t0, tf, dt:\s+([-\d.E+]+)\s+([-\d.E+]+)\s+([-\d.E+]+)")
+
+
+def _write_nc_dtopo(path, times, time_units=None, time_reference=None):
+    """A small netCDF dtopo inside the default domain.  With *time_units*,
+    the stored values *times* are relabelled with that units string (a
+    third-party file); with *time_reference*, GeoClaw's writer makes a
+    datetime axis and marks it."""
+    import netCDF4
+    import clawpack.geoclaw.dtopotools as dtopotools
+    x = np.linspace(-94.0, -91.0, 7)
+    y = np.linspace(22.5, 24.5, 5)
+    X, Y = np.meshgrid(x, y)
+    d = dtopotools.DTopography()
+    d.x, d.y, d.X, d.Y = x, y, X, Y
+    d.times = np.asarray(times, dtype=float)
+    d.dZ = np.zeros((len(times), y.size, x.size))
+    d.time_reference = time_reference
+    d.write(str(path), dtopo_type=4)
+    if time_units is not None:
+        with netCDF4.Dataset(path, "a") as nc:
+            nc["time"].units = time_units
+    return path
+
+
+def _run_dtopo(tmp_path, prebuilt, entry, edit=None):
+    """make data with *entry*, optionally *edit* the files afterwards, then
+    run.  Returns (rc, output, [(t0, tf, dt)] from fort.geo)."""
+    import clawpack.geoclaw.dtopotools as dtopotools
+    runner = gtest.GeoClawTestRunner(tmp_path, test_path=testdir)
+    runner.set_data()
+    cd = runner.rundata.clawdata
+    cd.lower = [-95.0, 22.0]
+    cd.upper = [-90.0, 25.0]
+    cd.num_cells = [20, 12]
+    runner.rundata.topo_data.topofiles = [
+        [4, str(_write_nc_topo(tmp_path / "topo.nc"))]]
+    runner.rundata.dtopo_data.dtopofiles = [entry]
+    runner.write_data()
+    if edit is not None:
+        edit()
+    shutil.copy(prebuilt, tmp_path / runner.executable_name)
+    (tmp_path / "_output").mkdir(exist_ok=True)
+    proc = subprocess.run([str(tmp_path / runner.executable_name)],
+                          cwd=tmp_path, capture_output=True, text=True)
+    out = proc.stdout + proc.stderr
+    (tmp_path / "run.log").write_text(out)
+    geo = tmp_path / "fort.geo"
+    times = ([tuple(float(v) for v in m) for m in
+              _DTOPO_TIMES.findall(geo.read_text())] if geo.exists() else [])
+    return proc.returncode, out, times
+
+
+def _dtopo_entry(path, **kw):
+    import clawpack.geoclaw.dtopotools as dtopotools
+    return dtopotools.DTopoFile(str(path), 4, **kw)
+
+
+def test_dtopo_seconds_axis_times_in_fortran(tmp_path, netcdf_xgeoclaw):
+    p = _write_nc_dtopo(tmp_path / "d.nc", [0.0, 0.5, 1.0])
+    rc, out, times = _run_dtopo(tmp_path, netcdf_xgeoclaw, _dtopo_entry(p))
+    assert rc == 0, out
+    assert times == [pytest.approx((0.0, 1.0, 0.5))], times
+
+
+def test_dtopo_hours_since_axis_starts_at_its_first_time(
+        tmp_path, netcdf_xgeoclaw):
+    """Third-party datetime axis: scaled by 3600, t = 0 at the first time."""
+    p = _write_nc_dtopo(tmp_path / "d.nc", [6.0, 6.5],
+                        time_units="hours since 2011-03-11")
+    rc, out, times = _run_dtopo(tmp_path, netcdf_xgeoclaw, _dtopo_entry(p))
+    assert rc == 0, out
+    assert times == [pytest.approx((0.0, 1800.0, 1800.0))], times
+
+
+def test_dtopo_geoclaw_written_axis_keeps_its_times(tmp_path, netcdf_xgeoclaw):
+    p = _write_nc_dtopo(tmp_path / "d.nc", [30.0, 60.0],
+                        time_reference="2011-03-11T05:46:00")
+    rc, out, times = _run_dtopo(tmp_path, netcdf_xgeoclaw, _dtopo_entry(p))
+    assert rc == 0, out
+    assert times == [pytest.approx((30.0, 60.0, 30.0))], times
+
+
+def test_dtopo_explicit_time_reference(tmp_path, netcdf_xgeoclaw):
+    p = _write_nc_dtopo(tmp_path / "d.nc", [30.0, 60.0],
+                        time_reference="2011-03-11T05:46:00")
+    entry = _dtopo_entry(p, time_reference="2011-03-11T05:45:00")
+    rc, out, times = _run_dtopo(tmp_path, netcdf_xgeoclaw, entry)
+    assert rc == 0, out
+    assert times == [pytest.approx((90.0, 120.0, 30.0))], times
+
+
+def _set_attr(path, var, name, value):
+    import netCDF4
+    with netCDF4.Dataset(path, "a") as nc:
+        nc[var].setncattr(name, value)
+
+
+def test_dtopo_units_edited_after_make_data_stops(tmp_path, netcdf_xgeoclaw):
+    p = _write_nc_dtopo(tmp_path / "d.nc", [0.0, 1.0])
+    rc, out, _ = _run_dtopo(tmp_path, netcdf_xgeoclaw, _dtopo_entry(p),
+                            edit=lambda: _set_attr(p, "dz", "units", "cm"))
+    assert rc != 0, out
+    assert "changed since make data" in out, out
+    assert "Regenerate dtopo.data" in out, out
+
+
+def test_dtopo_time_units_edited_after_make_data_stops(
+        tmp_path, netcdf_xgeoclaw):
+    p = _write_nc_dtopo(tmp_path / "d.nc", [0.0, 1.0])
+    rc, out, _ = _run_dtopo(tmp_path, netcdf_xgeoclaw, _dtopo_entry(p),
+                            edit=lambda: _set_attr(p, "time", "units",
+                                                   "hours"))
+    assert rc != 0, out
+    assert "changed since make data" in out, out
+
+
+def test_dtopo_times_made_nonuniform_after_make_data_stops(
+        tmp_path, netcdf_xgeoclaw):
+    import netCDF4
+    p = _write_nc_dtopo(tmp_path / "d.nc", [0.0, 1.0, 2.0])
+
+    def edit():
+        with netCDF4.Dataset(p, "a") as nc:
+            nc["time"][:] = [0.0, 1.0, 5.0]
+    rc, out, _ = _run_dtopo(tmp_path, netcdf_xgeoclaw, _dtopo_entry(p),
+                            edit=edit)
+    assert rc != 0, out
+    assert "uniform" in out, out
+
+
+def test_topo_units_edited_after_make_data_stops(tmp_path, netcdf_xgeoclaw):
+    nc_path = _write_nc_topo(tmp_path / "topo.nc")
+    td = TopographyData()
+    td.topofiles = [[4, str(nc_path)]]
+    td.write(out_file=str(tmp_path / "written.data"))
+    _set_attr(nc_path, "elevation", "units", "cm")
+    rc, out = _run_with_data(
+        tmp_path, netcdf_xgeoclaw,
+        topo_text=(tmp_path / "written.data").read_text())
+    assert rc != 0, out
+    assert "changed since make data" in out, out
+    assert "Regenerate topo.data" in out, out

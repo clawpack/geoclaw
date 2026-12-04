@@ -1,9 +1,10 @@
 # Topo and dtopo input recipes (clawpack/geoclaw#768)
 
-*Status (2026-11-25): implemented on branch `topo-recipe-768`; Python suite
-and byte-for-byte checks pass (see Verification). Target: v5.15, cut before AGU (week of
-2026-12-07), and before PR B (`topo.data` format, roadmap §2.8). Branch
-`topo-recipe-768`, off `master` at `5fc5e7cc` (#765 merged).*
+*Status (2026-12-02): landed in PR #786, merged as `71b62043`; Python suite
+and byte-for-byte checks pass (see Verification). For v5.15 a `crop_extent`
+past its file stays an error at `make data`; users compute the intersection
+in setrun.py (Randy's docs example), and a robust intersection helper is
+deferred to #788 (roadmap §2.7).*
 
 ## Problem
 
