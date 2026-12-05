@@ -379,7 +379,64 @@ def _as_floats(name, value, n):
     return vals
 
 
-class InputRecipe:
+class CheckedSettings:
+    r"""Checks shared by every input description: ``InputRecipe`` (topo and
+    dtopo) and ``met.gridded.GriddedMetForcing``.
+
+    Setting an attribute runs ``_check_<name>`` when the class defines one, so
+    a value is checked when it is set rather than when a file is written.  The
+    shared checks are ``crop_extent`` and ``x_shift``/``y_shift``.  A class
+    using this lists its fields in ``__slots__``, so a name that is not one of
+    them (``crop_exent``) raises ``AttributeError`` instead of being stored.
+    """
+
+    __slots__ = ()
+
+    #: Whether a crop written across the antimeridian in continuous
+    #: coordinates is split at the seam (topo and dtopo, not met).  Only
+    #: changes the advice in the descending-longitude error.
+    _crop_splits_at_seam = False
+
+    def __setattr__(self, name, value):
+        check = getattr(self, f'_check_{name}', None)
+        if check is not None:
+            value = check(value)
+        object.__setattr__(self, name, value)
+
+    def _check_crop_extent(self, value):
+        if value is None:
+            return None
+        vals = _as_floats('crop_extent', value, 4)
+        x1, x2, y1, y2 = vals
+        if x1 >= x2:
+            where = f" for {self.path}" if getattr(self, 'path', None) else ""
+            if self._crop_splits_at_seam:
+                advice = (
+                    f" To cross the antimeridian, write the crop in "
+                    f"continuous coordinates instead -- [{x1 - 360.0}, {x2}] "
+                    f"for this one -- which is split across the seam "
+                    f"automatically. A descending pair has no such reading "
+                    f"and would produce an empty grid in Fortran with no "
+                    f"error.")
+            else:
+                advice = (" The crop must increase in both coordinates.")
+            raise ValueError(
+                f"crop_extent {vals}{where} is descending in longitude."
+                + advice)
+        if y1 >= y2:
+            raise ValueError(
+                f"crop_extent {vals}: y1 must be less than y2 (the crop must "
+                f"increase in both coordinates).")
+        return vals
+
+    @staticmethod
+    def _check_x_shift(value):
+        return float(value)
+
+    _check_y_shift = _check_x_shift
+
+
+class InputRecipe(CheckedSettings):
     r"""A file plus the settings ``setrun.py`` uses to turn it into what
     Fortran loads.  Base class of ``topotools.TopoFile`` and
     ``dtopotools.DTopoFile``; it holds no data arrays.
@@ -412,6 +469,8 @@ class InputRecipe:
     #: Name of the type field: ``topo_type`` or ``dtopo_type``.
     _type_field = None
 
+    _crop_splits_at_seam = True
+
     _settings = ('crop_extent', 'coarsen', 'buffer', 'align',
                  'x_shift', 'y_shift', 'z_shift', 'negate_z')
     _defaults = dict(crop_extent=None, coarsen=1, buffer=0, align=None,
@@ -435,12 +494,6 @@ class InputRecipe:
     def _fields(self):
         return ('path', self._type_field, 'datum') + self._settings
 
-    def __setattr__(self, name, value):
-        check = getattr(self, f'_check_{name}', None)
-        if check is not None:
-            value = check(value)
-        object.__setattr__(self, name, value)
-
     @staticmethod
     def _check_path(value):
         if value is None:
@@ -452,26 +505,6 @@ class InputRecipe:
         if value is None:
             return None
         return _as_int_count(self._type_field, value, minimum=-10**6)
-
-    def _check_crop_extent(self, value):
-        if value is None:
-            return None
-        vals = _as_floats('crop_extent', value, 4)
-        x1, x2, y1, y2 = vals
-        if x1 >= x2:
-            where = f" for {self.path}" if getattr(self, 'path', None) else ""
-            raise ValueError(
-                f"crop_extent {vals}{where} is descending in longitude. To "
-                f"cross the antimeridian, write the crop in continuous "
-                f"coordinates instead -- [{x1 - 360.0}, {x2}] for this one -- "
-                f"which is split across the seam automatically. A descending "
-                f"pair has no such reading and would produce an empty grid "
-                f"in Fortran with no error.")
-        if y1 >= y2:
-            raise ValueError(
-                f"crop_extent {vals}: y1 must be less than y2 (the crop must "
-                f"increase in both coordinates).")
-        return vals
 
     @staticmethod
     def _check_coarsen(value):
@@ -488,11 +521,8 @@ class InputRecipe:
         return _as_floats('align', value, 2)
 
     @staticmethod
-    def _check_x_shift(value):
+    def _check_z_shift(value):
         return float(value)
-
-    _check_y_shift = _check_x_shift
-    _check_z_shift = _check_x_shift
 
     @staticmethod
     def _check_negate_z(value):

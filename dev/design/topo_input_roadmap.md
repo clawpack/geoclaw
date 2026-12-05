@@ -602,9 +602,15 @@ The windows to document and diagram:
 
 ### 2.9 Met forcing: the same input checks as topo and dtopo
 
-*Status (2026-11-25): agreed (Kyle) as something that **should** land before
-v5.15; not started. Not a hard deadline: nothing is moved or renamed, so doing
-it after the release would only break code that is already wrong.*
+*Status (2026-12-03): implemented on branch `met-input-checks` (off master
+`71b62043`), for v5.15. Done as planned below, with one change agreed with
+Kyle: `Storm`, the public compatibility class, refuses only a name that looks
+like a typo of a setting (`crop_exent`: "did you mean 'crop_extent'?"); other
+new names are still allowed, since user code may attach its own attributes.
+`GriddedMetForcing` refuses every name that is not a setting. Verified as
+below; the one output difference is that an integer shift (`x_shift = 1`) is
+now written as `1.0`, which Fortran reads as the same value. (The §1 table row
+is left for after #787 merges, which edits the neighbouring rows.)*
 
 **Why.** #768 gave topo and dtopo one entry class each, with shared checks:
 a misspelled setting raises instead of being stored and ignored, and
