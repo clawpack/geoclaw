@@ -6,10 +6,9 @@ that will be read in by the Fortran code.
 
 """
 
-from __future__ import absolute_import
-from __future__ import print_function
 import os
 import numpy as np
+from clawpack.geoclaw import topotools, dtopotools
 
 try:
     CLAW = os.environ['CLAW']
@@ -51,11 +50,6 @@ def setrun(claw_pkg='geoclaw'):
 
 
     #------------------------------------------------------------------
-    # GeoClaw specific parameters:
-    #------------------------------------------------------------------
-    rundata = setgeo(rundata)
-
-    #------------------------------------------------------------------
     # Standard Clawpack parameters to be written to claw.data:
     #   (or to amr2ez.data for AMR)
     #------------------------------------------------------------------
@@ -74,12 +68,13 @@ def setrun(claw_pkg='geoclaw'):
     clawdata.num_dim = num_dim
 
     # Lower and upper edge of computational domain:
-    clawdata.lower[0] = -120.0      # west longitude
-    clawdata.upper[0] = -60.0       # east longitude
+    clawdata.lower[0] = x_west = -120
+    clawdata.upper[0] = x_east = -60
 
-    clawdata.lower[1] = -60.0       # south latitude
-    clawdata.upper[1] = 0.0         # north latitude
+    clawdata.lower[1] = y_south = -60
+    clawdata.upper[1] = y_north = 0
 
+    domain_extent = (x_west, x_east, y_south, y_north) # for use below
 
 
     # Number of grid cells: Coarsest grid
@@ -254,7 +249,7 @@ def setrun(claw_pkg='geoclaw'):
     # Specify when checkpoint files should be created that can be
     # used to restart a computation.
 
-    clawdata.checkpt_style = -4
+    clawdata.checkpt_style = 0
 
     if clawdata.checkpt_style == 0:
         # Do not checkpoint at all
@@ -342,6 +337,7 @@ def setrun(claw_pkg='geoclaw'):
     rundata.regiondata.regions = []
     # to specify regions of refinement append lines of the form
     #  [minlevel,maxlevel,t1,t2,x1,x2,y1,y2]
+
     rundata.regiondata.regions.append([3, 3, 0., 10000., -77,-67,-40,-30])
     rundata.regiondata.regions.append([3, 3, 8000., 26000., -90,-80,-30,-15])
 
@@ -353,18 +349,10 @@ def setrun(claw_pkg='geoclaw'):
     rundata.gaugedata.gauges.append([32412, -86.392, -17.975, 0., 1.e10])
     
 
-    return rundata
-    # end of function setrun
-    # ----------------------
 
-
-#-------------------
-def setgeo(rundata):
-#-------------------
-    """
-    Set GeoClaw specific runtime parameters.
-    For documentation see ....
-    """
+    # -----------------
+    # geoclaw specific:
+    # -----------------
 
     try:
         geo_data = rundata.geo_data
@@ -390,21 +378,45 @@ def setgeo(rundata):
     # Refinement settings
     refinement_data = rundata.refinement_data
     refinement_data.variable_dt_refinement_ratios = True
-    refinement_data.wave_tolerance = 1.e-1
+    refinement_data.wave_tolerance = 0.1
 
     # == settopo.data values ==
     topo_data = rundata.topo_data
-    # for topography, append lines of the form
-    #    [topotype, fname]
-    topo_path = os.path.join(scratch_dir, 'etopo10min120W60W60S0S.asc')
-    topo_data.topofiles.append([2, topo_path])
+    # for topography, append either:
+    #    lists of the form  [topotype, fname] (old style)
+    #    objects of class topotools.TopoFile  (new style, v5.15.0)
+
+    topo_path = f'{scratch_dir}/etopo10min120W60W60S0S.asc'
+
+    if 0:
+        # old style still works:
+        topo_data.topofiles.append([2, topo_path])
+    else:
+        # new style is more flexible: other options can be set, 
+        # see examples in  ../chile2010_netcdf/setrun.py
+        topofile = topotools.TopoFile()
+        topofile.path = topo_path
+        topofile.topo_type = 2
+        topo_data.topofiles.append(topofile)
 
     # == setdtopo.data values ==
     dtopo_data = rundata.dtopo_data
-    # for moving topography, append lines of the form :   (<= 1 allowed for now!)
-    #   [topotype, fname]
-    dtopo_path = os.path.join(scratch_dir, 'dtopo_usgs100227.tt3')
-    dtopo_data.dtopofiles.append([3,dtopo_path])
+    # for moving topography, append either:
+    #    lists of the form  [dtopo_type, fname]   (old style)
+    #    objects of class dtopotools.DTopoFile    (new style, v5.15.0)
+
+    dtopo_path = f'{scratch_dir}/dtopo_usgs100227.tt3'
+
+    if 0:
+        # old style still works:
+        dtopo_data.dtopofiles.append([3,dtopo_path])
+    else:
+        # new style is more flexible, other options can be set:
+        dtopofile = dtopotools.DTopoFile()
+        dtopofile.path = dtopo_path
+        dtopofile.dtopo_type = 3
+        dtopo_data.dtopofiles.append(dtopofile)
+
     dtopo_data.dt_max_dtopo = 0.2
 
 
@@ -414,14 +426,26 @@ def setgeo(rundata):
     # for qinit perturbations, append lines of the form: (<= 1 allowed for now!)
     #   [fname]
 
-    # == fgout grids ==
-    # new style as of v5.9.0 (old rundata.fixed_grid_data is deprecated)
-    # set rundata.fgout_data.fgout_grids to be a 
-    # list of objects of class clawpack.geoclaw.fgout_tools.FGoutGrid:
-    #rundata.fgout_data.fgout_grids = []
+
+    # == fgmax_grids.data values ==
+
+    # set num_fgmax_val = 1 to save only max depth,
+    #                     2 to also save max speed,
+    #                     5 to also save max hs,hss,hmin
+    rundata.fgmax_data.num_fgmax_val = 2  # Save depth and speed
+    fgmax_grids = rundata.fgmax_data.fgmax_grids  # empty list to start
+
+    # Now append to this list objects of class fgmax_tools.FGmaxGrid
+    # specifying any fgmax grids.
+
+    # == fgout_grids.data values ==
+    # Set rundata.fgout_data.fgout_grids to be a list of
+    # objects of class clawpack.geoclaw.fgout_tools.FGoutGrid:
+    fgout_grids = rundata.fgout_data.fgout_grids  # empty list initially
+
 
     return rundata
-    # end of function setgeo
+    # end of function setrun
     # ----------------------
 
 
@@ -434,4 +458,4 @@ if __name__ == '__main__':
     rundata = setrun(*sys.argv[1:])
     rundata.write()
 
-    kmltools.make_input_data_kmls(rundata)
+    kmltools.make_input_data_kmls(rundata, dtopo_contours=True)

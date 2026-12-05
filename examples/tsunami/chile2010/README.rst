@@ -4,6 +4,11 @@
 Tsunami arising offshore Maule, Chile, Feb. 27, 2010 
 =====================================================
 
+This example was updated to v5.15.0 to illustrate the use of `TopoFile`
+objects to specify topo and dtopo files in `setrun.py`.
+See the example `../chile2010_netcdf` for examples of specifying topo
+preprocessing in `setrun.py`, as well as the use of netCDF file formats.
+
 For a version that walks you through various parameter choices, see 
 these notebooks in the `apps repository <http://www.clawpack.org/apps.html>`__
 
@@ -40,11 +45,20 @@ domain, the extents of the topofiles and dtopofiles used and the
 AMR regions specified, and the gauge location.  These can be viewed
 using Google Earth or other platforms supporting `kml`.  These are
 created by the line in `setrun.py` invoking
-`kmltools.make_input_data_kmls(rundata)`.
 
-Note that clicking on a rectangle or gauge in Google Earth displays
+    kmltools.make_input_data_kmls(rundata, dtopo_contours=True)
+
+Note that the optional `dtopo_contours=True` also creates a 
+file `dtopo_usgs100227_contours.kmz` showing contours of the seafloor
+deformation from the earthquake source.
+
+Clicking on a rectangle or gauge in Google Earth displays
 information about it.  You may need to unselect some of the kml files under
 Places in order to click on ones underneath.
+
+**Creating an animation on Google Earth**
+
+THIS IS CURRENTLY BROKEN -- visclaw/plotpages.py needs fixing
 
 `setplot_kml.py` is a version of the setplot file that produces `kml` files
 from the GeoClaw output for viewing the tsunami propagation.
@@ -69,4 +83,5 @@ Version
 -------
 
 - Updated for v5.7.0 on 18 April 2020
+- Updated for v5.15.0 on 4 December 2026
 
