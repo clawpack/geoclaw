@@ -9,6 +9,7 @@ topography (bathymetry) files.
 
 :Classes:
  - Topography
+ - TopoFile
 
 :Functions:
 
@@ -224,11 +225,11 @@ def _crop_indices(x, y, crop_extent, coarsen, buffer, align):
     if crop_extent[3] > y[-1] + dy:
         _clipped.append(f"y2 {crop_extent[3]} -> {y[-1]}")
     if _clipped:
-        warnings.warn(
-            f"crop_extent {list(crop_extent)} extends past the data, which "
-            f"covers x=[{x[0]}, {x[-1]}], y=[{y[0]}, {y[-1]}]; it was clipped "
-            f"({', '.join(_clipped)}). A Topography does not wrap: to cross "
-            f"the antimeridian use TopoInspector.topo_entries().")
+        msg = f"crop_extent {list(crop_extent)} extends past the data, which " \
+           f"covers x=[{x[0]}, {x[-1]}], y=[{y[0]}, {y[-1]}]; it was clipped " \
+           f"({', '.join(_clipped)}). A Topography does not wrap: to cross " \
+           f"the antimeridian use TopoInspector.topo_entries()."
+        warnings.warn(msg)
 
     ilower, iupper = xwin
     jlower, jupper = ywin
@@ -2438,12 +2439,24 @@ class TopoFile(coordinate_tools.InputRecipe):
                   **kwargs)
         return topo
 
-    def read_header(self):
-        r"""Return a :class:`Topography` holding only the file's header.
+    def read_header(self, apply_settings=False, verbose=False):
+        r"""Return a :class:`Topography` object holding info about
+        the ``x`` and ``y`` arrays but not yet reading the ``Z`` data.
 
-        Its ``extent`` and ``delta`` describe the file as stored: no crop and
-        no shift.  The data array is not read.
+        By default, ``apply_settings==False`` and the 
+        ``extent`` and ``delta`` of the `Topography` object returned
+        describe the file as stored: no crop, coarsen, shift, etc.
+
+        If ``apply_settings==True``, instead set them as the would be set
+        if the file is read with the current settings of ``self``
+        (e.g. apply ``crop_extent``, ``coarsen``, etc.)
+        
+        The data array is not read unless the ``Z`` attribute is later
+        used for the ``Topography`` object returned (lazy evaluation).
         """
+
+        import numpy as np
+
         if self.path is None:
             raise ValueError("TopoFile.path is not set")
         topo = Topography()
@@ -2451,7 +2464,67 @@ class TopoFile(coordinate_tools.InputRecipe):
         topo.topo_type = (self.topo_type if self.topo_type is not None
                           else determine_topo_type(self.path))
         topo.read_header()
-        return topo
+        if not apply_settings:
+            # default behavior: topo.x and topo.y will be exactly as in file
+            return topo
+
+        # new option: if apply_settings=True, set up topo.x, topo.y
+        # as they would be set if read() is applied.
+        # Useful e.g. for drawing kml box without having to read entire file.
+
+        # Also compute margin to np.array of how many points are outside
+        # crop_extent on each side. Useful to compare with requested buffer.
+        # If margin.min() < 0 then read() will clip since crop_extent too large.
+        # Currently ``margin`` is printed if ``verbose=True``.
+        # Also set ``self.margin`` or some such thing for user to access?
+
+        x1ce,x2ce,y1ce,y2ce = crop_extent = self.crop_extent
+        x1t,x2t,y1t,y2t = topo.extent  # direct from file
+
+        xtopo = topo.x
+        ytopo = topo.y
+
+        ijlimits = _crop_indices(xtopo, ytopo, self.crop_extent, self.coarsen,
+                                        self.buffer, self.align)
+
+        if ijlimits is None:
+            # no intersection after coarsening / cropping:
+            buffered_intersection = None
+            margin = None
+        else:
+            coarsen = self.coarsen
+            ilower, iupper, jlower, jupper = ijlimits  # unpack if not None
+            topo._delta = [coarsen*topo.delta[0], coarsen*topo.delta[1]]
+            topo._x = xtopo[ilower:iupper:coarsen]
+            topo._y = ytopo[jlower:jupper:coarsen]
+            #topo._delta = [topo.x[1]-topo.x[0], topo.y[1]-topo.y[0]]
+
+            topo.extent = [topo.x[0], topo.x[-1], topo.y[0], topo.y[-1]]
+
+            # compute actual margin on each side:
+            dx,dy = topo.delta # after coarsening
+
+            x1bi,x2bi,y1bi,y2bi = topo.extent  # from new buffered intersection
+
+            margin_x1 = round((x1ce - x1bi) / dx, 5)
+            margin_x2 = round((x2bi - x2ce) / dx, 5)
+            margin_y1 = round((y1ce - y1bi) / dy, 5)
+            margin_y2 = round((y2bi - y2ce) / dy, 5)
+
+            margin = np.array([margin_x1, margin_x2, margin_y1, margin_y2])
+
+            if verbose:
+                print(f'margin has {list(margin)} points on each side,')
+                print(f'       at coarsened resolution ({dx:.6f}, {dy:.6f})')
+                if margin.min() < self.buffer:
+                    print(f'   *** less than buffer={self.buffer}' \
+                          + ' on at least one side')
+                if margin.min() < 0:
+                    print(f'   *** negative value => read will clip!')
+
+            #self.margin = margin  # where to store this??
+            return topo
+
 
 
 # Define convenience dictionary of URLs for some online DEMs in netCDF form:

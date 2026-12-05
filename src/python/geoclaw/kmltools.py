@@ -1088,7 +1088,7 @@ def fgout2kml(rundata=None,fname='fgout_grids.kml',verbose=True,combined=False):
         box2kml(xy, kml_file, fname_root, color='8888FF')
 
 
-def _topo_region_used(topo):
+def _topo_region_used(topofile):
     """The [x1, x2, y1, y2] of *topo* that GeoClaw uses, in domain coordinates.
 
     That is the crop_extent when one is set; TopographyData.write has already
@@ -1097,8 +1097,11 @@ def _topo_region_used(topo):
     Otherwise it is the file's extent moved by x_shift/y_shift, or None when
     there is no shift, so topo2kml reads the file's own extent.
     """
-    if getattr(topo, 'crop_extent', None) is not None:
-        return list(topo.crop_extent)
+    if getattr(topofile, 'crop_extent', None) is not None:
+        #return list(topo.crop_extent)
+        # get extent that will actually be used in Fortran:
+        topo = topofile.read_header(apply_settings=True, verbose=True)
+        return list(topo.extent)
 
     meta = getattr(topo, '_netcdf_meta', None)
     if meta is not None and getattr(meta, 'crop_bounds', None) is not None:
@@ -1817,3 +1820,4 @@ def dtopo_contours2kmz(dtopofiles, dtopo_type=3, dZ_interval=1, dZmax=40,
     if verbose:
         print('Removing ',kml_dir)
     shutil.rmtree(kml_dir)
+
