@@ -1797,7 +1797,7 @@ class BoussData(clawpack.clawutil.data.ClawData):
         self.add_attribute('bouss_min_level', 1)
         self.add_attribute('bouss_max_level', 10)
         self.add_attribute('bouss_min_depth', 10.)
-        self.add_attribute('bouss_solver', 3)
+        self.add_attribute('bouss_solver', 1)  # GMRES
         self.add_attribute('bouss_tstart', 0.)
 
     def write(self,out_file='bouss.data',data_source='setrun.py'):
