@@ -12,7 +12,9 @@ subroutine implicit_update(nvar,naux,levelBouss,numBoussCells,doUpdate,time)
     use amr_module
     use topo_module, only: aux_finalized
     use bouss_module
-        
+    use bouss_tridiag_module, only: update_line_decomp, line_cache
+    use bouss_gmres_module,   only: gmres_solve, gmres_guess_kind
+
     implicit none
     
     integer, intent(in) :: nvar, naux, levelBouss, numBoussCells
@@ -32,9 +34,19 @@ subroutine implicit_update(nvar,naux,levelBouss,numBoussCells,doUpdate,time)
     integer :: nD, nst, ncc, k
     integer(kind=8) :: clock_startBound,clock_finishBound,clock_rate
     integer(kind=8) :: clock_startLinSolve,clock_finishLinSolve
+    integer(kind=8) :: clock_b0,clock_b1
     real(kind=8) cpu_startBound,cpu_finishBound, time 
     real(kind=8) cpu_startLinSolve,cpu_finishLinSolve
     logical :: debug
+    ! OpenMP GMRES (isolver=1) locals.  The u,v line decompositions live in
+    ! line_cache(level) (bouss_tridiag_module); update_line_decomp reuses them
+    ! when the matrix structure (rowPtr, cols, same-field zero pattern) is
+    ! unchanged since the previous solve on this level and rebuilds them
+    ! otherwise.  A stale decomposition applied to a changed structure stalled
+    ! crater_westport once, so the test is an exact comparison, not a regrid flag.
+    logical :: lc_rebuilt
+    integer :: gm_iters, gm_info
+    real(kind=8) :: gm_resid
 
 #ifdef WHERE_AM_I
     write(*,*) "starting implicit_update for level ",levelBouss
@@ -111,11 +123,67 @@ subroutine implicit_update(nvar,naux,levelBouss,numBoussCells,doUpdate,time)
     
     !================   Step 4 Solve matrix system =======================
 
-    if (isolver .eq.1) then  ! use gmres
-       write(*,*)" No longer supporting gmres option"
-       write(outunit,*)" No longer supporting gmres option"
-       stop
-            
+    if (isolver .eq.1) then  ! OpenMP GMRES, PETSc-free (block Gauss-Seidel PC)
+       if (.not. crs) then
+          write(*,*)" isolver=1 (OpenMP GMRES) requires CRS matrix format"
+          write(outunit,*)" isolver=1 (OpenMP GMRES) requires CRS matrix format"
+          stop
+       endif
+       if (minfo%numColsTot .gt. 0) then
+          call system_clock(clock_startLinSolve,clock_rate)
+          call cpu_time(cpu_startLinSolve)
+          ! bring the u,v line decompositions up to date with the CURRENT
+          ! matrix: refresh values if the structure is unchanged, else rebuild
+          ! (timed separately to see its share of the solve)
+          call system_clock(clock_b0,clock_rate)
+          call update_line_decomp(levelBouss,minfo%rowPtr,minfo%cols,      &
+                                  minfo%vals,minfo%numColsTot,             &
+                                  2*numBoussCells,lc_rebuilt)
+          call system_clock(clock_b1,clock_rate)
+          timeLineDecomp = timeLineDecomp + (clock_b1 - clock_b0)
+          ! track the longest tridiagonal line seen over the run
+          if (lc_rebuilt) then
+             if (line_cache(levelBouss)%D0%maxline > maxLineLen) then
+                maxLineLen = line_cache(levelBouss)%D0%maxline
+                maxLineLevel = levelBouss
+             endif
+             if (line_cache(levelBouss)%D1%maxline > maxLineLen) then
+                maxLineLen = line_cache(levelBouss)%D1%maxline
+                maxLineLevel = levelBouss
+             endif
+          endif
+          ! classify the solve for the initial-guess statistics: on a coarse
+          ! level the first solve of a step (doUpdate) starts from the previous
+          ! step's second solve at the same time level, the second solve from
+          ! this step's first; the finest level has one solve per step.
+          if (levelBouss .lt. mxnest) then
+             gmres_guess_kind = merge(1, 2, doUpdate)
+          else
+             gmres_guess_kind = 3
+          endif
+          ! right-preconditioned GMRES(50), block G-S PC, rtol=1e-9, <=200 its
+          call gmres_solve(minfo%rowPtr,minfo%cols,minfo%vals,             &
+                           minfo%numColsTot,2*numBoussCells,               &
+                           line_cache(levelBouss)%D0,                      &
+                           line_cache(levelBouss)%D1,                      &
+                           .true., rhs,soln, 1.d-9, 50, 4,                 &
+                           gm_iters,gm_resid,gm_info)
+          call system_clock(clock_finishLinSolve,clock_rate)
+          call cpu_time(cpu_finishLinSolve)
+          timeLinSolve    = timeLinSolve    + clock_finishLinSolve - clock_startLinSolve
+          timeLinSolveCPU = timeLinSolveCPU + cpu_finishLinSolve   - cpu_startLinSolve
+          itcount(levelBouss)  = itcount(levelBouss)  + gm_iters
+          numTimes(levelBouss) = numTimes(levelBouss) + 1
+          if (gm_info .ne. 0) then
+             write(*,900) levelBouss, gm_iters, gm_resid
+             write(outunit,900) levelBouss, gm_iters, gm_resid
+ 900         format(" WARNING: OpenMP GMRES not converged, level ",i3,     &
+                    " iters ",i5," rel resid ",e12.4)
+          endif
+       else
+          go to 99
+       endif
+
     else if (isolver .eq.2) then  ! use pardiso
     
 #ifdef HAVE_PARDISO
@@ -179,8 +247,8 @@ subroutine implicit_update(nvar,naux,levelBouss,numBoussCells,doUpdate,time)
 
 !$OMP  PARALLEL DO PRIVATE(mptr,locnew,locOther,locaux,nx,ny,mitot,mjtot,nb,i,j,levSt),     &
 !$OMP  SHARED(listOfGrids,listStart,alloc,soln,levelBouss,ibouss,crs,         &
-!$OMP         doUpdate,nvar,naux,numgrids,node,dt,possk,nghost,nD,rhs,mxnest),    &  
-!$OMP              SCHEDULE (dynamic,1),                                          &  
+!$OMP         doUpdate,nvar,naux,numgrids,node,dt,possk,nghost,nD,rhs,mxnest),    &
+!$OMP              SCHEDULE (dynamic,1),                                          &
 !$OMP              DEFAULT(none)
     do  nn = 1, numgrids(levelBouss)
         levSt  = listStart(levelBouss)
