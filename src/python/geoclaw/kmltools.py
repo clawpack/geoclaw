@@ -1158,24 +1158,14 @@ def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
         topofiles = rundata.topo_data._normalize_topofiles()
         dtopofiles = rundata.dtopo_data._normalize_dtopofiles()
 
-    topofiles = rundata.topo_data.topofiles
-    nnew = 0
+    idn = 0 # counter for id number corresponding to order specified
 
-    for f in topofiles:
-        # might be either old style list [topo_type, fname]
-        # or new style from 5.15.0, a topotools.TopoFile object
-        try:
-            topo_file_name = f[-1]
-            topo_type = f[0]
-            extent = None
-            id = ''
-        except:
-            topofile = f  # should be type clawpack.geoclaw.topotools.TopoFile
-            nnew += 1
-            id = f'_{nnew}'  # to make unique identifier for new-style topofile
-            topo_file_name = topofile.path
-            topo_type = topofile.topo_type
-            extent = _topo_region_used(topofile)
+    for topofile in topofiles:
+        idn += 1
+        id = f'_{idn}'  # to make unique identifier for new-style topofiles
+        topo_file_name = topofile.path
+        topo_type = topofile.topo_type
+        extent = _topo_region_used(topofile)
 
         if os.path.isfile(topo_file_name):
             try:
@@ -1187,15 +1177,10 @@ def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
             print('*** topo file not found, not making kml for: ')
             print('    ', topo_file_name)
 
-    dtopofiles = rundata.dtopo_data.dtopofiles
-    for f in dtopofiles:
-        try:
-            dtopo_file_name = f[-1]
-            dtopo_type = f[0]
-        except:
-            dtopo = f  # assume new v5.15.0 version
-            dtopo_file_name = dtopo.path
-            dtopo_type = dtopo.dtopo_type
+
+    for dtopofile in dtopofiles:
+        dtopo_file_name = dtopofile.path
+        dtopo_type = dtopofile.dtopo_type
         if os.path.isfile(dtopo_file_name):
             try:
                 dtopo2kml(dtopo_file_name, dtopo_type)
