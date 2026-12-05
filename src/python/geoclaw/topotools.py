@@ -2478,13 +2478,18 @@ class TopoFile(coordinate_tools.InputRecipe):
         # Currently ``margin`` is printed if ``verbose=True``.
         # Also set ``self.margin`` or some such thing for user to access?
 
-        x1ce,x2ce,y1ce,y2ce = crop_extent = self.crop_extent
+        if self.crop_extent is None:
+            crop_extent = topo.extent
+        else:
+            crop_extent = self.crop_extent
+
+        x1ce,x2ce,y1ce,y2ce = crop_extent # unpack
         x1t,x2t,y1t,y2t = topo.extent  # direct from file
 
         xtopo = topo.x
         ytopo = topo.y
 
-        ijlimits = _crop_indices(xtopo, ytopo, self.crop_extent, self.coarsen,
+        ijlimits = _crop_indices(xtopo, ytopo, crop_extent, self.coarsen,
                                         self.buffer, self.align)
 
         if ijlimits is None:
@@ -2513,7 +2518,7 @@ class TopoFile(coordinate_tools.InputRecipe):
 
             margin = np.array([margin_x1, margin_x2, margin_y1, margin_y2])
 
-            if verbose:
+            if verbose and self.crop_extent is not None:
                 print(f'margin has {list(margin)} points on each side,')
                 print(f'       at coarsened resolution ({dx:.6f}, {dy:.6f})')
                 if margin.min() < self.buffer:

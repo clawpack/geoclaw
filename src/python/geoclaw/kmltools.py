@@ -436,7 +436,8 @@ def line2kml(xy,fname='line.kml',name='line',color='00FFFF',width=3,
         print("Created ",fname)
 
 
-def box2kml(xy,fname=None,name='box',color='FF0000',width=3,verbose=True):
+def box2kml(xy,fname=None,name='box',color='FF0000',width=2,
+            description=None, verbose=True):
     """
     Make a KML box with default color blue.
 
@@ -448,6 +449,7 @@ def box2kml(xy,fname=None,name='box',color='FF0000',width=3,verbose=True):
      - *name* (str) name to appear in box on Google Earth
      - *color* (str) Color in format aabbggrr
      - *width* (str) line width
+     - *description* (str) appears when clicked. None ==> name and extent
      - *verbose* (bool) - If *True*, print out info
 
     """
@@ -464,6 +466,11 @@ def box2kml(xy,fname=None,name='box',color='FF0000',width=3,verbose=True):
     if verbose:
         print("Box:   %10.6f  %10.6f  %10.6f  %10.6f" % (x1,x2,y1,y2))
 
+    desc = f' x1 = {f2s(x1,8)},\nx2 = {f2s(x2,8)}\n' \
+                + f' y1 = {f2s(y1,8)},\ny2 = {f2s(y2,8)}'
+    if description is not None:
+        desc = desc + f'\n{description}'
+
     elev = 0.
     kml_text = kml_header(fname)
 
@@ -474,8 +481,7 @@ def box2kml(xy,fname=None,name='box',color='FF0000',width=3,verbose=True):
     mapping['y2'] = y2
     mapping['elev'] = elev
     mapping['name'] = name
-    mapping['desc'] = "  x1 = %s, x2 = %s\n" % (f2s(x1),f2s(x2)) \
-            + "  y1 = %s, y2 = %s" % (f2s(y1),f2s(y2))
+    mapping['desc'] = desc
     mapping['color'] = color
     mapping['width'] = width
 
@@ -933,28 +939,55 @@ def kml_timespan(t1,t2,event_time=None,tz=None,tscale=1):
 
     return timestrbegin,timestrend
 
-def topo2kml(topo_file_name, topo_type, color='00FF00', extent=None, id=''):
+
+def topo2kml(topofile, color='00FF00', id=''):
     """
     Create a kml file putting a box around the region covered by a topofile.
     Color is green by default.
 
-    If *extent* ([x1, x2, y1, y2]) is given, the box is drawn there instead
-    of at the file's extent, e.g. the crop_extent of a cropped topofile.
+    If *extent* is now determined by calling
+    `topofile.read_header(apply_settings=True`)
+    so that it is the extent that will actually be used in the Fortran code
+    after cropping, coarsening, etc.
     """
 
     import os
     from clawpack.geoclaw import topotools
-    if extent is None:
-        topo = topotools.Topography(topo_file_name, topo_type=topo_type)
-        topo.read_header()
-        xy = topo.extent
-    else:
-        xy = tuple(extent)
+
+    topo_file_name = topofile.path
+    topo = topofile.read_header(apply_settings=True, verbose=True)
+
+    if topo is None:
+        # presumably topofile does not intersect specified crop_extent
+        return  # without making any kml box
+    
+    xy = topo.extent
+    dx = topo.delta[0]
+    dy = topo.delta[1]
+
+    # Add resolution info to description that shows up in the kml box:
+    description = f'\ndx = {topo.delta[0]:.8f},\ndy = {topo.delta[1]:.8f}\n'
+
+    dx_deg,dx_min,dx_sec = deg2dms(dx)
+    dy_deg,dy_min,dy_sec = deg2dms(dy)
+    dy_meters = dy*111e3
+    dy_min = dy_min + 60*dy_deg  # in case dy >= 1 degree
+    print(f'dy = {dy}, dy_sec = {dy_sec}')
+    description += f'dy = {dy_min:.0f} min, {dy_sec:.3f} sec\n' \
+                + f'dy = {dy_meters:.2f} meters\n'
+
+    if topofile.coarsen > 1:
+        description += f'(coarsened by {topofile.coarsen})\n'
+
+    if topofile.z_shift != 0:
+        description += f'z_shift by {topofile.z_shift}\n'  
+ 
+
     # add id if needed, since for new style a single topo file might be
     # used more than once with different crop extents:
     name = os.path.splitext(os.path.split(topo_file_name)[-1])[0] + id
     file_name = '%s.kml' % name
-    box2kml(xy, file_name, name, color)
+    box2kml(xy, file_name, name, color, 2, description)
 
 def dtopo2kml(dtopo_file_name, dtopo_type, color='8888FF'):
     """
@@ -1168,14 +1201,16 @@ def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
         id = f'_{idn}'  # to make unique identifier for new-style topofiles
         topo_file_name = topofile.path
         topo_type = topofile.topo_type
-        extent = _topo_region_used(topofile)
+        #extent = _topo_region_used(topofile)
 
         if os.path.isfile(topo_file_name):
             try:
-                topo2kml(topo_file_name, topo_type, extent=extent, id=id)
+                #topo2kml(topo_file_name, topo_type, extent=extent, id=id)
+                topo2kml(topofile, id=id)
             except:
                 print('*** problem reading topofile, proper topo_type?')
                 print('    ', topo_file_name)
+                raise
         else:
             print('*** topo file not found, not making kml for: ')
             print('    ', topo_file_name)
