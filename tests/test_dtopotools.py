@@ -352,9 +352,9 @@ def test_dtopo_netcdf_read_converts_units(tmp_path):
 
 @pytest.mark.python
 @pytest.mark.netcdf
-def test_dtopo_netcdf_missing_units_raises(tmp_path):
+def test_dtopo_netcdf_missing_units_assumes_meters(tmp_path):
     r"""A NetCDF dtopo file whose deformation variable has no units attribute
-    is rejected (units are never assumed on the NetCDF path)."""
+    is read as meters, with a warning (#782)."""
     xr = pytest.importorskip("xarray")
 
     base = _make_synthetic_dtopo()
@@ -373,8 +373,9 @@ def test_dtopo_netcdf_missing_units_raises(tmp_path):
                                  "lat": {"_FillValue": None},
                                  "lon": {"_FillValue": None}})
 
-    with pytest.raises(ValueError, match="no 'units'"):
-        dtopotools.DTopography(path=str(path), dtopo_type=4)
+    with pytest.warns(UserWarning, match="no 'units' attribute; assuming 'm'"):
+        dt = dtopotools.DTopography(path=str(path), dtopo_type=4)
+    np.testing.assert_allclose(dt.dZ, np.asarray(base.dZ, dtype=float))
 
 
 @pytest.mark.python

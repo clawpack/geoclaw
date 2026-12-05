@@ -525,8 +525,8 @@ class DTopography(object):
          - *assume_units* (str) - unit of the deformation values, treated as if
             the file had declared it, so ``assume_units="cm"`` also converts.
             ASCII dtopo (types 1/2/3) has no field in which to declare units, so
-            this is the only way to state them; omitting it assumes meters and
-            warns.  For ``dtopo_type=4`` it is forwarded to the inspector and
+            this is the only way to state them; omitting it reads meters, the
+            format's unit.  For ``dtopo_type=4`` it is forwarded to the inspector and
             applies only when the file itself declares nothing.
             See ``dev/design/units_policy.md``.
          - *crop_extent*, *coarsen*, *buffer*, *align* - crop and subsample
@@ -679,12 +679,11 @@ class DTopography(object):
         self._apply_crop(settings)
 
         # Units.  ASCII dtopo has no header field in which to declare them, so
-        # `assume_units` is the only way to say anything and meters is the
-        # contract fallback -- but unlike ASCII *topo*, there is no magnitude
-        # bound defined for deformation, so nothing would catch a cm file read
-        # as meters.  With no second line of defense the assumption has to be
-        # announced.  Pass assume_units='m' to state it deliberately and
-        # silence this.  (dtopo_type=4 resolves units in the inspector above.)
+        # meters is the format's unit and `assume_units` is the only way to
+        # state another.  No warning (#782): it could only be answered with
+        # assume_units='m'.  Unlike ASCII topo there is no magnitude bound for
+        # deformation, so a file in cm read as meters is not caught.
+        # (dtopo_type=4 resolves units in the inspector above.)
         if dtopo_type in (1, 2, 3) and self.dZ is not None:
             self._resolve_dZ_units(assume_units)
 
@@ -922,7 +921,8 @@ class DTopography(object):
         check: ``_check_magnitude`` defines no bound for deformation, so there
         is nothing to check against.  Defining one needs a defensible physical
         limit on coseismic displacement, which is a separate decision and is
-        recorded as such rather than guessed at here.
+        recorded as such rather than guessed at here.  With no *assume_units*
+        the values are meters, the format's unit, and nothing is said (#782).
         """
         from clawpack.geoclaw import netcdf_utils as _ncutils
         from clawpack.geoclaw.units import (convert as _units_convert,
@@ -930,16 +930,6 @@ class DTopography(object):
 
         contract = _NC_UNITS.get('topo', 'm')
         if assume_units is None:
-            warnings.warn(
-                f"No units declared or assumed for the deformation in "
-                f"'{self.path}'; assuming {contract!r}. ASCII dtopo cannot "
-                f"record units, and no magnitude check covers deformation, so "
-                f"a file in cm would be read {1/_units_convert(1.0, 'cm', 'm'):g}x "
-                f"too small with nothing to catch it. Pass assume_units to "
-                f"state the file's units (assume_units={contract!r} silences "
-                f"this).",
-                UserWarning, stacklevel=3,
-            )
             return
 
         if _ncutils._unit_matches_contract(assume_units, contract):
@@ -974,9 +964,8 @@ class DTopography(object):
         with DTopoInspector(path, time_reference=time_reference,
                             assume_units=assume_units) as inspector:
             # An in-memory read converts a recognized non-meter deformation
-            # unit (e.g. km) to meters; a missing or unrecognized unit still
-            # raises (units are never assumed for NetCDF dtopo -- ASCII dtopo
-            # types remain meters-implied).
+            # unit (e.g. km) to meters; a missing unit is read as meters with
+            # a warning and an unrecognized one raises.
             meta = inspector.inspect_dtopo()
             lon = inspector.ds[meta.x_name].values.astype(numpy.float64)
             lat = inspector.ds[meta.y_name].values.astype(numpy.float64)
