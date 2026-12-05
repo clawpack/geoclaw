@@ -517,9 +517,11 @@ class DTopography(object):
          - *dtopo_type* (int) - Type of topography file to read.  Default is 3
             if not specified or apparent from file extension.
          - *time_reference* - for a NetCDF (dtopo_type=4) file whose time axis
-            is CF datetime ("<unit> since <date>"), the reference epoch that
-            defines simulation t=0.  If omitted, the file's own CF reference
-            epoch is used (so a file written with a time_reference round-trips).
+            is CF datetime ("<unit> since <date>"), the date of simulation
+            t=0.  If omitted, the file decides, as in Fortran: a file written
+            by ``DTopography.write`` (marked ``geoclaw_time_reference``) keeps
+            its times, and any other dated axis starts at its first time.
+            See ``DTopoFile``.
          - *assume_units* (str) - unit of the deformation values, treated as if
             the file had declared it, so ``assume_units="cm"`` also converts.
             ASCII dtopo (types 1/2/3) has no field in which to declare units, so
@@ -865,7 +867,10 @@ class DTopography(object):
             # direct open decodes to datetime64.
             time_coord = (numpy.datetime64(ref)
                           + (times * 1e9).round().astype("timedelta64[ns]"))
-            time_extra_attrs = {}
+            # Marks the reference date as simulation t = 0, so a file whose
+            # first frame is not at 0 keeps its times when read or run
+            # (without it, a dated axis starts at its first time).
+            time_extra_attrs = {"geoclaw_time_reference": ref.isoformat()}
             time_encoding = {"_FillValue": None,
                              "units": f"seconds since {ref.isoformat()}",
                              "dtype": "float64"}
@@ -954,10 +959,11 @@ class DTopography(object):
         data are normalized to the in-memory layout dZ(time, lat, lon) with
         latitude ascending.
 
-        *time_reference* pins simulation t=0 for a CF datetime time axis; when
-        omitted, the file's own CF reference epoch (from its "<unit> since
-        <date>" units) is adopted, so a file written with a time_reference
-        round-trips to the same simulation-relative times.
+        *time_reference* pins simulation t=0 for a CF datetime time axis.
+        When omitted, a file written by ``DTopography.write`` (marked
+        ``geoclaw_time_reference``) keeps its times, so it round-trips, and
+        any other dated axis starts at its first time.  The date of t=0 is
+        recorded on ``self.time_reference``.
         """
         import pandas as pd
 
@@ -967,19 +973,6 @@ class DTopography(object):
 
         with DTopoInspector(path, time_reference=time_reference,
                             assume_units=assume_units) as inspector:
-            # Adopt the file's own reference epoch when the caller gave none
-            # and the time axis is CF datetime ("<unit> since <date>").
-            if inspector.time_reference is None:
-                tname = inspector._find_time_name()
-                if tname is not None:
-                    raw_units = (inspector.ds[tname].encoding.get("units")
-                                 or inspector.ds[tname].attrs.get("units", ""))
-                    if isinstance(raw_units, str):
-                        idx = raw_units.lower().find(" since ")
-                        if idx != -1:
-                            inspector.time_reference = \
-                                raw_units[idx + len(" since "):].strip()
-
             # An in-memory read converts a recognized non-meter deformation
             # unit (e.g. km) to meters; a missing or unrecognized unit still
             # raises (units are never assumed for NetCDF dtopo -- ASCII dtopo
@@ -1000,11 +993,9 @@ class DTopography(object):
             # Optional vertical datum metadata (informational only).
             self.datum = extract_datum(inspector.ds[meta.var_name].attrs,
                                        inspector.ds.attrs)
-            # Record the epoch (if any) so a subsequent write reproduces it.
-            self.time_reference = (
-                pd.Timestamp(inspector.time_reference)
-                if inspector.time_reference is not None else None
-            )
+            # Record the date of t = 0 (None for a duration axis) so a
+            # subsequent write reproduces these times.
+            self.time_reference = _date_of_t0(inspector, meta)
 
         if meta.dim_order == ['time', 'y', 'x']:
             pass
@@ -1157,6 +1148,26 @@ class DTopography(object):
 
 
 
+def _date_of_t0(inspector, meta):
+    """The date of simulation t = 0 for a dated (CF "since") time axis, as a
+    Timestamp; None for a duration axis."""
+    import pandas as pd
+    from clawpack.geoclaw.netcdf_utils import _parse_cf_date
+    units = meta.time_units or ''
+    idx = units.lower().find(' since ')
+    if idx < 0:
+        return None
+    ref = _parse_cf_date(units[idx + 7:], units, inspector.path)
+    if meta.time_offset is not None:
+        return ref - pd.Timedelta(seconds=meta.time_offset)
+    # Default rule: t = 0 at the date of the time t0 = meta.t0 refers to.
+    coord = inspector.ds[meta.time_name].values
+    first = pd.Timestamp(coord[0]) if numpy.issubdtype(
+        coord.dtype, numpy.datetime64) else ref + pd.Timedelta(
+        seconds=float(coord[0]) * meta.time_scale)
+    return first - pd.Timedelta(seconds=meta.t0)
+
+
 class DTopoFile(coordinate_tools.InputRecipe):
     r"""One moving-topography file for ``rundata.dtopo_data.dtopofiles``: the
     file plus the settings that turn it into what Fortran loads.
@@ -1171,17 +1182,37 @@ class DTopoFile(coordinate_tools.InputRecipe):
     yet (mandli/geoclaw#15), so ``DTopoData.write`` refuses an entry that sets
     them.  ``x_shift``, ``y_shift``, ``z_shift`` and ``negate_z`` reach Fortran.
 
+    ``time_reference`` (netCDF only) is the date of simulation t = 0 for a
+    file whose time axis is "<unit> since <date>".  Leave it unset and the
+    file decides: a GeoClaw-written file keeps its times, any other dated
+    axis starts at its first time (dev/design/topo_input_roadmap.md §2.8).
+
     The ``[dtopo_type, path]`` list form is still accepted in ``dtopofiles``
     and is the same as ``DTopoFile(path, dtopo_type)``.
     """
 
     _type_field = 'dtopo_type'
-    __slots__ = ('dtopo_type',)
+    _settings = coordinate_tools.InputRecipe._settings + ('time_reference',)
+    _defaults = dict(coordinate_tools.InputRecipe._defaults,
+                     time_reference=None)
+    __slots__ = ('dtopo_type', 'time_reference')
 
     def __init__(self, path=None, dtopo_type=None, datum=None, **settings):
         super().__init__(path, dtopo_type, datum=datum, **settings)
 
     _check_dtopo_type = coordinate_tools.InputRecipe._check_type_value
+
+    @staticmethod
+    def _check_time_reference(value):
+        if value is None:
+            return None
+        import pandas as pd
+        try:
+            pd.Timestamp(value)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"time_reference {value!r} is not a date") from exc
+        return str(value)
 
     def read(self, **kwargs):
         r"""Read the file with this entry's settings applied.

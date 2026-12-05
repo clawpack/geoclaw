@@ -172,6 +172,36 @@ def _cf_time_units_to_seconds_factor(cf_unit: str) -> float:
     return float(units_convert(1.0, canonical, 's'))
 
 
+def _units_attr(var) -> Optional[str]:
+    """A variable's 'units' attribute exactly as stored, or None."""
+    raw = var.encoding.get('units') or var.attrs.get('units')
+    return str(raw) if raw else None
+
+
+def _parse_cf_date(text: str, where: str, path) -> 'pd.Timestamp':
+    """A CF reference date (or a time_reference) as a naive UTC Timestamp."""
+    import pandas as pd
+    try:
+        ts = pd.Timestamp(text.strip())
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"Cannot read the date {text!r} ({where}) for '{path}'.") from exc
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert('UTC').tz_localize(None)
+    return ts
+
+
+# Descriptor lines after each type-4 entry's settings, in the order Fortran
+# reads them (roadmap §2.8): names, unit conversions next to the attribute
+# they came from, and choices about the simulation -- never values derived
+# from the file's data.
+TOPO_DESCRIPTOR_KEYS = ('nc_var_name', 'nc_x_name', 'nc_y_name', 'nc_units',
+                        'nc_scale_factor', 'nc_fill_value', 'nc_fill_action')
+DTOPO_DESCRIPTOR_KEYS = ('nc_var_name', 'nc_x_name', 'nc_y_name',
+                         'nc_time_name', 'nc_units', 'nc_scale_factor',
+                         'nc_time_units', 'nc_time_scale', 'nc_time_offset')
+
+
 # ---------------------------------------------------------------------------
 # Magnitude sanity check
 # ---------------------------------------------------------------------------
@@ -360,22 +390,36 @@ class TopoMetadata(FileMetadata):
     fill_action: str     # 'abort' (only value for topo; fill = fatal)
     lon_wrap_offset: float = 0.0  # scalar Fortran adds to file coords: x_domain = x_file + lon_wrap_offset
     scale_factor: float = 1.0  # multiply elevation by this on read to get meters
+    # The variable's 'units' attribute exactly as found (None if absent).
+    # Written as nc_units; Fortran compares it with the file and stops if
+    # the file changed since make data (roadmap §2.8).
+    units_attr: Optional[str] = None
 
 
 @dataclasses.dataclass
 class DTopoMetadata(FileMetadata):
     """FileMetadata plus dtopo-specific fields.
 
-    The time axis is collapsed to (t0, dt) in simulation seconds: the
-    Fortran dtopo machinery requires uniform time spacing and reconstructs
-    times as t0 + k*dt, so Fortran never parses the file's time variable.
+    The time axis stays in the file.  Fortran reads it and computes
+    simulation times as ``time_offset + time_scale * raw``; only the
+    conversion (and the ``units`` string it came from) goes in dtopo.data.
+    ``time_offset`` is None when no time_reference was given: Fortran then
+    applies the default from the file (roadmap §2.8): a duration axis is
+    used as written; a datetime axis starts at its reference date if the
+    time variable has ``geoclaw_time_reference``, else at its first time.
+    t0, dt and mt are the same times for Python's own reads.
     """
     var_name: str        # the dZ (deformation) variable
     t0: float            # first time, simulation seconds
     dt: float            # uniform time step, seconds (0.0 when mt == 1)
-    mt: int              # number of times (informational; Fortran uses dims)
+    mt: int              # number of times
     lon_wrap_offset: float = 0.0  # scalar Fortran adds: x_domain = x_file + offset
     scale_factor: float = 1.0  # multiply deformation by this on read to get meters
+    source_units: str = 'm'    # deformation units used (as found or assumed)
+    units_attr: Optional[str] = None   # dZ 'units' attribute as found
+    time_units: Optional[str] = None   # time 'units' attribute as found
+    time_scale: float = 1.0            # seconds per file time unit
+    time_offset: Optional[float] = None  # seconds; None = default rule
 
 
 @dataclasses.dataclass
@@ -1023,6 +1067,7 @@ class TopoInspector(NetCDFInspector):
             scale_factor=scale_factor,
             fill_action='abort',  # fill in topo crop region is always fatal
             lon_wrap_offset=0.0,
+            units_attr=_units_attr(self.ds[self.var_name]),
         )
 
     def topo_entries(self, fill_scan: bool = True,
@@ -1188,59 +1233,109 @@ class DTopoInspector(NetCDFInspector):
             f"{list(self.ds.data_vars)}.  Pass var_name explicitly."
         )
 
-    def _compute_time_axis(self, time_name: str) -> tuple[float, float, int]:
-        """Return (t0, dt, mt) in simulation seconds; validate uniform dt."""
-        tvals = self.ds[time_name].values
-        mt = len(tvals)
+    def _compute_time_axis(self, time_name: str) -> dict:
+        """Resolve the time axis: how Fortran converts it, and the times.
 
-        if np.issubdtype(tvals.dtype, np.datetime64):
-            if self.time_reference is None:
+        Returns a dict with ``time_units`` (the attribute as found, or None),
+        ``time_scale`` (seconds per file unit), ``time_offset`` (seconds, or
+        None for the default rule) and ``t0``, ``dt``, ``mt`` in simulation
+        seconds.  Validates uniform spacing.  The rule for t = 0 (roadmap
+        §2.8):
+
+        1. ``time_reference`` given: t = 0 at that date (datetime axis only).
+        2. duration axis ("seconds", "hours", no "since"): values as written.
+        3. datetime axis with a ``geoclaw_time_reference`` attribute (set by
+           ``DTopography.write``; must equal the date in ``units``): t = 0 at
+           the reference date.
+        4. any other datetime axis: t = 0 at its first time.
+        """
+        import pandas as pd
+
+        coord = self.ds[time_name]
+        tvals = coord.values
+        mt = len(tvals)
+        raw_units = (coord.encoding.get('units')
+                     or coord.attrs.get('units'))
+        time_units = str(raw_units) if raw_units else None
+        idx = (time_units or '').lower().find(' since ')
+        if idx >= 0:
+            unit_part, ref_part = time_units[:idx], time_units[idx + 7:]
+        else:
+            unit_part, ref_part = time_units or '', ''
+        time_offset = None
+
+        if ref_part:
+            # Datetime axis: seconds since the file's reference date.
+            ref = _parse_cf_date(ref_part, time_units, self.path)
+            time_scale = _cf_time_units_to_seconds_factor(unit_part.strip())
+            if np.issubdtype(tvals.dtype, np.datetime64):
+                from_ref = ((tvals - np.datetime64(ref))
+                            / np.timedelta64(1, 's')).astype(float)
+            elif (np.issubdtype(tvals.dtype, np.floating)
+                  or np.issubdtype(tvals.dtype, np.integer)):
+                from_ref = np.asarray(tvals, dtype=float) * time_scale
+            else:
+                raise ValueError(
+                    f"Time axis '{time_name}' in '{self.path}' uses a "
+                    f"calendar GeoClaw cannot convert (units "
+                    f"{time_units!r}); use the standard calendar.")
+            marker = coord.attrs.get('geoclaw_time_reference')
+            if marker is not None:
+                mark = _parse_cf_date(str(marker), time_units, self.path)
+                if mark != ref:
+                    raise ValueError(
+                        f"Time axis '{time_name}' in '{self.path}': "
+                        f"geoclaw_time_reference {marker!r} does not match "
+                        f"the date in its units ({time_units!r}).  Rewrite "
+                        f"the file with DTopography.write.")
+            if self.time_reference is not None:
+                tref = _parse_cf_date(str(self.time_reference),
+                                      'time_reference', self.path)
+                time_offset = float((ref - tref).total_seconds())
+                seconds = from_ref + time_offset
+            elif marker is not None:
+                seconds = from_ref
+            else:
+                seconds = from_ref - from_ref[0]
+        else:
+            if self.time_reference is not None:
+                raise ValueError(
+                    f"time_reference was given for '{self.path}', but its "
+                    f"time axis '{time_name}' is a duration (units "
+                    f"{time_units!r}), not '<unit> since <date>': there is "
+                    f"no date to refer to.  Remove time_reference.")
+            if np.issubdtype(tvals.dtype, np.datetime64):
                 raise ValueError(
                     f"Time axis '{time_name}' in '{self.path}' decodes to "
-                    f"datetimes; pass time_reference to define t=0 in "
-                    f"simulation seconds."
-                )
-            import pandas as pd
-            ref = np.datetime64(pd.Timestamp(self.time_reference))
-            seconds = (tvals - ref) / np.timedelta64(1, 's')
-        elif np.issubdtype(tvals.dtype, np.timedelta64):
-            # A duration-style units attribute (e.g. "seconds") decoded to
-            # timedelta64 despite decode_timedelta=False (older xarray, or a
-            # third-party file with an explicit timedelta64 dtype attribute).
-            # Convert properly rather than casting the raw tick count.
-            seconds = tvals / np.timedelta64(1, 's')
-        else:
-            # Numeric time axis (decode_timedelta=False keeps a bare
-            # duration-style axis numeric).  Scale to seconds using the
-            # coordinate's own 'units' attribute: a "hours"/"minutes" axis
-            # would otherwise be read 3600x/60x too fast.  Only when no units
-            # attribute is present do we fall back to assuming seconds -- the
-            # long-standing contract for a bare numeric dtopo time axis.
-            arr = np.asarray(tvals, dtype=float)
-            cf_unit = str(self.ds[time_name].attrs.get('units', '')).strip()
-            if cf_unit:
-                seconds = arr * _cf_time_units_to_seconds_factor(cf_unit)
+                    f"datetimes but has no '<unit> since <date>' units.")
+            if time_units:
+                time_scale = _cf_time_units_to_seconds_factor(time_units)
             else:
-                # The assumption stays -- a bare numeric dtopo time axis has
-                # always meant seconds and files rely on it -- but it is stated.
-                # Silence here is what makes an "hours" file run 3600x too
-                # fast with nothing to notice, and it is the one place this
-                # module departs from its own rule (see
-                # _cf_time_units_to_seconds_factor: callers must never silently
-                # assume seconds).
+                # A bare numeric dtopo time axis has always meant seconds;
+                # the assumption stays but is stated (an "hours" file read
+                # as seconds runs 3600x too fast).
                 warnings.warn(
-                    f"Time axis '{time_name}' in '{self.path}' is numeric with "
-                    f"no 'units' attribute; assuming seconds. Add a CF 'units' "
-                    f"attribute (e.g. 'seconds', 'hours') to the time "
-                    f"coordinate -- a file in hours read as seconds runs "
-                    f"3600x too fast.",
+                    f"Time axis '{time_name}' in '{self.path}' is numeric "
+                    f"with no 'units' attribute; assuming seconds. Add a CF "
+                    f"'units' attribute (e.g. 'seconds', 'hours') to the "
+                    f"time coordinate -- a file in hours read as seconds "
+                    f"runs 3600x too fast.",
                     stacklevel=3,
                 )
-                seconds = arr
+                time_scale = 1.0
+            if np.issubdtype(tvals.dtype, np.timedelta64):
+                # A duration axis decoded to timedelta64 despite
+                # decode_timedelta=False (older xarray): convert properly
+                # rather than casting the raw tick count.
+                seconds = (tvals / np.timedelta64(1, 's')).astype(float)
+            else:
+                seconds = np.asarray(tvals, dtype=float) * time_scale
 
+        out = dict(time_units=time_units, time_scale=float(time_scale),
+                   time_offset=time_offset, t0=float(seconds[0]), dt=0.0,
+                   mt=mt)
         if mt < 2:
-            return float(seconds[0]), 0.0, mt
-
+            return out
         steps = np.diff(seconds)
         dt = float(steps[0])
         if dt <= 0.0 or not np.allclose(steps, dt, rtol=1e-6, atol=0.0):
@@ -1250,7 +1345,8 @@ class DTopoInspector(NetCDFInspector):
                 f"The GeoClaw dtopo reader requires uniform time spacing; "
                 f"resample the file first."
             )
-        return float(seconds[0]), dt, mt
+        out['dt'] = dt
+        return out
 
     def inspect_dtopo(self) -> DTopoMetadata:
         """Fully inspect the dtopo file and return a DTopoMetadata.
@@ -1278,7 +1374,7 @@ class DTopoInspector(NetCDFInspector):
                 f"time as the slowest (first) dimension."
             )
 
-        t0, dt, mt = self._compute_time_axis(base.time_name)
+        times = self._compute_time_axis(base.time_name)
 
         if base.fill_value is not None:
             warnings.warn(
@@ -1291,11 +1387,16 @@ class DTopoInspector(NetCDFInspector):
         return DTopoMetadata(
             **dataclasses.asdict(base),
             var_name=self.var_name,
-            t0=t0,
-            dt=dt,
-            mt=mt,
+            t0=times['t0'],
+            dt=times['dt'],
+            mt=times['mt'],
             scale_factor=_units_scale(self.source_units,
                                       GEOCLAW_NETCDF_UNITS['topo']),
+            source_units=self.source_units,
+            units_attr=_units_attr(self.ds[self.var_name]),
+            time_units=times['time_units'],
+            time_scale=times['time_scale'],
+            time_offset=times['time_offset'],
         )
 
     def dtopo_entries(self, coordinate_system: Optional[int] = None) -> list[list]:
@@ -2006,10 +2107,13 @@ class DescriptorWriter:
     """
     Write NetCDF descriptor metadata for GeoClaw input files.
 
-    For topo (type 4) entries the descriptor is a block of ``key = value``
-    lines written immediately after the ``topo_type`` line in *topo.data*.
-    Fortran's ``read_netcdf_descriptor`` parses these lines until it
-    encounters a blank line.
+    For topo and dtopo (type 4) entries the descriptor is a fixed set of
+    ``value =: key`` lines written after the entry's settings lines in
+    *topo.data* / *dtopo.data*.  Fortran reads them in this order and checks
+    each key (``read_netcdf_descriptor`` / ``read_dtopo_netcdf_descriptor``);
+    see dev/design/topo_input_roadmap.md §2.8 (PR B).  The entry's
+    ``lon_wrap_offset`` is not part of the descriptor: it is an entry line for
+    every file type, written by ``data._write_preprocessing_block``.
 
     Usage — topo::
 
@@ -2028,11 +2132,16 @@ class DescriptorWriter:
     @staticmethod
     def write_topo_descriptor(f, meta: 'TopoMetadata') -> None:
         """
-        Write the key=value descriptor block for one topo file.
+        Write the descriptor lines for one topo file.
 
-        *f* should be positioned immediately after the ``topo_type`` line
-        has been written.  A trailing blank line is written to terminate
-        the block for the Fortran parser.
+        The lines are TOPO_DESCRIPTOR_KEYS, in order.  The ``nc_`` prefix
+        marks them as netCDF-only and matches Fortran's ``nc_*`` variables.
+        ``nc_units`` is the variable's units attribute as found (None if
+        absent): Fortran checks it against the file.  An absent fill value
+        is written as ``None``.  meta.crop_bounds is not written: the
+        crop reaches Fortran once, as the entry's crop_extent line (domain
+        coordinates), and Fortran gets this entry's window in the file from
+        crop_extent minus lon_wrap_offset and the shift.
 
         Parameters
         ----------
@@ -2041,35 +2150,32 @@ class DescriptorWriter:
         meta : TopoMetadata
             Output of ``TopoInspector.inspect_topo()``.
         """
-        # Fortran adds lon_wrap_offset to all file coordinate values after
-        # reading:
-        #   x_domain = x_file + lon_wrap_offset
-        # meta.crop_bounds is deliberately not written.  The crop reaches
-        # Fortran once, as the entry's crop_extent line (domain coordinates);
-        # Fortran gets this entry's window in the file from crop_extent minus
-        # lon_wrap_offset and the shift (dev/design/topo_input_roadmap.md
-        # §2.8).
-        f.write(f"var_name       = {meta.var_name}\n")
-        f.write(f"x_name         = {meta.x_name}\n")
-        f.write(f"y_name         = {meta.y_name}\n")
-        f.write(f"lon_wrap_offset = {meta.lon_wrap_offset!r}\n")
-        f.write(f"y_increasing   = {meta.y_increasing}\n")
-        f.write(f"dim_order      = {','.join(meta.dim_order)}\n")
-        f.write(f"scale_factor   = {meta.scale_factor!r}\n")
-        if meta.fill_value is not None:
-            f.write(f"fill_value     = {meta.fill_value!r}\n")
-        f.write(f"fill_action    = {meta.fill_action}\n")
-        f.write("\n")  # blank line terminates block for Fortran parser
+        from clawpack.geoclaw.data import _fortran_str, _write_keyed
+
+        def _optional_str(v):
+            return 'None' if v is None else _fortran_str(v)
+        _write_keyed(f, _fortran_str(meta.var_name), 'nc_var_name')
+        _write_keyed(f, _fortran_str(meta.x_name), 'nc_x_name')
+        _write_keyed(f, _fortran_str(meta.y_name), 'nc_y_name')
+        _write_keyed(f, _optional_str(meta.units_attr), 'nc_units')
+        _write_keyed(f, repr(float(meta.scale_factor)), 'nc_scale_factor')
+        _write_keyed(f, 'None' if meta.fill_value is None
+                     else repr(float(meta.fill_value)), 'nc_fill_value')
+        _write_keyed(f, _fortran_str(meta.fill_action), 'nc_fill_action')
 
     @staticmethod
     def write_dtopo_descriptor(f, meta: 'DTopoMetadata') -> None:
         """
-        Write the key=value descriptor block for one dtopo file.
+        Write the descriptor lines for one dtopo file.
 
-        Same format and parser contract as the topo descriptor (a blank
-        line terminates the block), written immediately after the 9-line
-        per-file block in *dtopo.data*.  The time axis is carried as
-        (t0, dt) in simulation seconds so Fortran never parses CF time.
+        The lines are DTOPO_DESCRIPTOR_KEYS, in order.  The time axis stays
+        in the file: Fortran reads it and computes
+        ``nc_time_offset + nc_time_scale * raw`` (``nc_time_offset`` None:
+        the default t = 0 rule, applied from the file).  ``nc_units`` and
+        ``nc_time_units`` are the attributes the conversions came from;
+        Fortran checks both against the file.  meta.crop_bounds is not
+        written, as for topo (Fortran has no dtopo crop yet; see
+        mandli/geoclaw#15).
 
         Parameters
         ----------
@@ -2078,20 +2184,20 @@ class DescriptorWriter:
         meta : DTopoMetadata
             Output of ``DTopoInspector.inspect_dtopo()``.
         """
-        f.write(f"var_name       = {meta.var_name}\n")
-        f.write(f"x_name         = {meta.x_name}\n")
-        f.write(f"y_name         = {meta.y_name}\n")
-        f.write(f"time_name      = {meta.time_name}\n")
-        f.write(f"lon_wrap_offset = {meta.lon_wrap_offset!r}\n")
-        f.write(f"scale_factor   = {meta.scale_factor!r}\n")
-        f.write(f"y_increasing   = {meta.y_increasing}\n")
-        f.write(f"dim_order      = {','.join(meta.dim_order)}\n")
-        f.write(f"t0             = {meta.t0!r}\n")
-        f.write(f"dt             = {meta.dt!r}\n")
-        # meta.crop_bounds is not written, as for topo: a dtopo crop belongs
-        # on the crop_extent line.  (Fortran has no dtopo crop yet; see
-        # mandli/geoclaw#15.)
-        f.write("\n")  # blank line terminates block for Fortran parser
+        from clawpack.geoclaw.data import _fortran_str, _write_keyed
+
+        def _optional_str(v):
+            return 'None' if v is None else _fortran_str(v)
+        _write_keyed(f, _fortran_str(meta.var_name), 'nc_var_name')
+        _write_keyed(f, _fortran_str(meta.x_name), 'nc_x_name')
+        _write_keyed(f, _fortran_str(meta.y_name), 'nc_y_name')
+        _write_keyed(f, _fortran_str(meta.time_name), 'nc_time_name')
+        _write_keyed(f, _optional_str(meta.units_attr), 'nc_units')
+        _write_keyed(f, repr(float(meta.scale_factor)), 'nc_scale_factor')
+        _write_keyed(f, _optional_str(meta.time_units), 'nc_time_units')
+        _write_keyed(f, repr(float(meta.time_scale)), 'nc_time_scale')
+        _write_keyed(f, 'None' if meta.time_offset is None
+                     else repr(float(meta.time_offset)), 'nc_time_offset')
 
     @staticmethod
     def write_met_descriptor(f, meta: 'MetMetadata') -> None:

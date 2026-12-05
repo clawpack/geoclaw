@@ -67,8 +67,8 @@ update to §4's "not verified" note.
 
 | Change | Tracking | Status |
 |---|---|---|
-| Per-file recipes: `TopoFile`/`DTopoFile` carry the settings; `Topography`/`DTopography` hold data only | clawpack/geoclaw#768 | branch `topo-recipe-768` off `5fc5e7cc`; design and verification in `dev/design/topo_recipe.md`. Must land before v5.15: none of the settings attributes are in v5.14.0, so they can move without deprecation now |
-| `topo.data`/`dtopo.data` to `value =: key` (§2.8 PR B) | §2.8 | not started; stacked on #768 |
+| Per-file recipes: `TopoFile`/`DTopoFile` carry the settings; `Topography`/`DTopography` hold data only | clawpack/geoclaw#768 | **landed** (PR #786, merged as `71b62043`, 2026-12-02); design and verification in `dev/design/topo_recipe.md`. Crop past the file stays an error for v5.15 (see §2.7) |
+| `topo.data`/`dtopo.data` to `value =: key` (§2.8 PR B) | §2.8 | PR #787 (branch `topo-data-format`, on master after #786 merged); end-to-end results bitwise identical (§2.8) |
 | Missing vertical units for topo/dtopo: assume meters (warn where the format could have declared them) | clawpack/geoclaw#782 | proposal posted for Randy's review (table in the issue); a v5.14 → v5.15 regression, so before v5.15 |
 | Met forcing uses the same input checks as `TopoFile`/`DTopoFile` | §2.9 | **should land before v5.15**; not started |
 | Tile selection from a predefined list; `crop_extent = 'all'`/`'none'` | clawpack/geoclaw#770 | deferred (2026-11-24 meeting): to become an issue and be redesigned, since it drops every file the crop misses, including coarse ones that should always be kept. A redesign works on `TopoFile` entries |
@@ -368,6 +368,12 @@ beyond the outermost grid points.
 **Merged 2026-11-24** as #763, in `5fc5e7cc` (with #765). The tile-selection
 helper (#770) is deferred; see §1.
 
+**For v5.15 (2026-12-01 meeting, Randy's #786 merge comment):** the rule
+stays. A `TopoFile` whose `crop_extent` is not within its file raises at
+`make data`; the docs say the crop must lie within the file and show how to
+compute the intersection in setrun.py (Randy). A robust intersection helper
+(thin slivers, buffer, coarsening) is deferred to #788.
+
 **Status (2026-10-19): implemented on branch `topo-crop-coverage`**, a PR of its
 own ahead of the `crop_bounds` PR rather than folded into it. Python: one check,
 `data._check_crop_covered`, for types 2/3 (in domain coordinates, after
@@ -502,6 +508,155 @@ regressions (including the netCDF + `x_shift` case and the old-file stop),
 hand-built entries with a −360 offset). The windows are documented, with a
 diagram, in `topo_crop_windows.md`. Not yet done from the PR A row: the user
 docs.
+
+**PR B as built (2026-11-25, branch `topo-data-format`, stacked on #768;
+failing tests `adb69346`).**
+
+- **One notation.** Every value line in `topo.data` and `dtopo.data` is
+  `value =: key`, optionally followed by `# comment`, in the column layout
+  clawutil's `data_write` uses. The netCDF descriptor is no longer a
+  `key = value` block ended by a blank line; it is a fixed set of keyed lines
+  after the entry's settings, each with an `nc_` prefix that marks it as
+  netCDF-only and matches Fortran's `nc_*`/`dnc_*` variables (agreed with
+  Randy, 2026-11-30/12-01). The key sets were then revised (see "netCDF
+  descriptor, revised" below): `nc_y_increasing`, `nc_dim_order`, `nc_t0`
+  and `nc_dt` are gone, and the time axis is read by Fortran.
+- **Fortran checks every key.** One helper reads the next keyed line,
+  skipping blank and `#` lines, and stops if the line has no `=:` or a
+  different key: "Regenerate topo.data with 'make data'". The helper takes
+  the unit and file name as arguments and uses no geoclaw module, so it can
+  move unchanged to other Clawpack repositories (§2.10). A file from an older
+  GeoClaw stops at its first old-style line, which also retires the separate
+  `crop_bounds` check from #765.
+- **Unset values are `None`,** the convention `surge.data` already uses
+  (`get_value_count` treats `None` as no values), for `crop_extent`, `align`
+  and an absent netCDF `fill_value`. This fixes a real bug: the old all-zero
+  sentinel could not tell "no align" from `align = [0, 0]`, so for a netCDF
+  file Fortran dropped an align through the origin that Python applied
+  (window start -95.125 in Fortran, -95.0 in Python, reproduced on
+  `e3bd0ec5`). Fortran now keeps a separate "align set" flag per entry.
+- **Strings are quoted, logicals are `T`/`F`.** A quoted string survives a
+  list-directed read, so a comma or space in a name or units string
+  survives; a quote inside a path is doubled.
+- **`lon_wrap_offset` is a per-entry line for every type,** after
+  `negate_z`, instead of a descriptor key: 0 for ASCII (Fortran stops on a
+  nonzero value for ASCII, which is not implemented yet) and the split
+  entry's offset for netCDF. ASCII wrap can then be added without changing
+  the format again.
+- **1D** keeps its own layout (no per-file settings), in the same notation.
+  Its reader reads list-directed, which ignores the trailing `=: key`. The
+  dtopo path and type, read with one statement before, are read separately.
+  1D does not check keys: it reads one file with no settings, so an old 1D
+  file is read the same either way.
+- **Python reads both files back:** `TopographyData.read` (new) and
+  `DTopoData.read` return the entries, and a write -> read round trip gives
+  equal `TopoFile`/`DTopoFile` entries.
+- **Not in PR B:** a user-facing crop tolerance or Randy's 0.5 dx snap (needs
+  his input), `crop_extent = 'all'`/`'none'` (#770, deferred), and the met
+  storm file (PR C).
+- **Verification:** Python writes and Fortran reads together hold results
+  fixed.
+  - *End to end, 2D:* 11 cases (ASCII and netCDF topo with crop, coarsen,
+    buffer, align, shifts and `negate_z`; two files by priority; a
+    cross-seam split, written with offsets 0 and 360; dtopo types 1, 3 and 4
+    with shifts) run on `e3bd0ec5` and on this branch, each with its own
+    Python writer and netCDF build: the `fort.q`, `fort.a` and `fort.t` files
+    are **bitwise identical in all 11**.
+  - *End to end, 1D:* `examples/1d_classic/okada_dtopo` run with the new
+    `dtopo.data` and with the same file in the old layout, on the new
+    executable: all 122 output files bitwise identical.
+  - *Goldens:* the five byte-exact `topo.data` goldens were regenerated
+    deliberately; parsing the old goldens in the old layout and the new ones
+    with `TopographyData.read`'s parser gives the same value for every key.
+    The only additions are `lon_wrap_offset` (0) and an explicit `None` for
+    an absent netCDF fill value.
+  - *`nc_` rename (2026-12-01):* the renamed branch run against `8e00c366`:
+    all 11 end-to-end cases bitwise identical; the two netCDF goldens
+    changed in their 16 key names only.
+  - *The one intended change:* `align = [0, 0]` for netCDF topo now reaches
+    Fortran (`test_align_through_the_origin_reaches_fortran`: Fortran's
+    window starts at Python's -95.0, not -95.125).
+  - *Old files:* a pre-PR-B `topo.data` (with the old `crop_bounds` line) and
+    `dtopo.data` stop, naming the expected key and asking for
+    `make data`; so does a file with two lines swapped.
+
+**netCDF descriptor, revised (Kyle, 2026-12-02; in #787).** The rule: *the
+data stays in the file; the descriptor carries only names, unit
+conversions, and choices about the simulation.* Every value Python derives
+from a file attribute is written next to the attribute string it came from,
+and Fortran reads that attribute and stops if it changed since `make data`.
+A value derived from the file's *data* (`nc_t0`, `nc_dt`) is never stored,
+since nothing could tell that it went stale.
+
+- **Topo:** `nc_var_name`, `nc_x_name`, `nc_y_name`, `nc_units`,
+  `nc_scale_factor`, `nc_fill_value`, `nc_fill_action`.
+- **Dtopo:** `nc_var_name`, `nc_x_name`, `nc_y_name`, `nc_time_name`,
+  `nc_units`, `nc_scale_factor`, `nc_time_units`, `nc_time_scale`,
+  `nc_time_offset`.
+- **Dropped:** `nc_y_increasing` and `nc_dim_order` (Fortran works out both
+  from the file: dimension ids at `topo_module.f90` "z_dim_ids(1) ==
+  x_dim_id" for topo, time-slowest check plus either spatial order for dtopo,
+  and the y direction from the coordinates), and `nc_t0`/`nc_dt`.
+- **`nc_units`, `nc_time_units`:** the variable's `units` attribute exactly
+  as found, `None` if it has none. Fortran compares the file's attribute with
+  it and stops on a difference: "<file> changed since make data (units
+  'cm', was 'm'); regenerate dtopo.data with 'make data'". Fortran never
+  parses a unit; units are resolved only in Python, as for met.
+- **Time in Fortran:** Fortran reads the time variable `nc_time_name` and
+  computes `t_k = offset + nc_time_scale * raw_k`, where `nc_time_scale` is
+  seconds per file unit. It checks the spacing is uniform (same tolerance as
+  Python, `rtol = 1e-6`) and stops if not, then sets `t0dtopo`/`dtdtopo` as
+  before and logs `t0`, `tf` and `dt` per file to `fort.geo`. Uniform spacing
+  is a limit of `topo_update.f90`/`set_eta_init.f90` (frames indexed as
+  `(t - t0)/dt`), not of the format: variable steps later change Fortran
+  internals only.
+- **`nc_time_offset` and when t = 0 is.** Choice order (Kyle, 2026-12-02):
+  1. `DTopoFile.time_reference` (new setting, netCDF only; an error on an
+     ASCII entry or with a duration axis): offset = file reference date −
+     `time_reference`, in seconds. Depends only on the `units` string
+     (checked) and setrun.py.
+  2. Otherwise `None`, and Fortran applies the default from the file:
+     - duration axis (`seconds`, `hours`, no "since"): offset 0, values as
+       written, the same as an ASCII header's `t0`;
+     - datetime axis ("<unit> since <date>") whose time variable has the
+       attribute `geoclaw_time_reference`: t = 0 at the reference date
+       (offset 0). `DTopography.write` sets it, equal to the date in
+       `units`, so GeoClaw's own files round-trip; `make data` raises if the
+       two disagree;
+     - any other datetime axis: t = 0 at the first time in the file
+       (offset = −`nc_time_scale` × raw_1).
+
+  Fortran checks only for " since " and for the attribute's presence; it
+  does no date arithmetic. `DTopography.read` uses the same rule, so an
+  in-memory read and a run agree. Netcdf dtopo is new in v5.15, so changing
+  its default (previously t = 0 at the reference date for every datetime
+  axis) breaks no release.
+- **Fixed with it:** `DTopoData.write` opened the inspector without a
+  `time_reference`, so any datetime-axis dtopo file, including one written
+  by `DTopography.write(time_reference=...)`, failed at `make data`
+  ("decodes to datetimes; pass time_reference").
+- **Met (§2.9):** met already reads its time axis in Fortran, but its
+  `time_offset` depends on the file's first time value (stale if the times
+  change) and it checks neither its units nor the dimension order. Bring it
+  to this rule when met moves to the keyed notation.
+- **Verification (2026-12-03; failing tests `6fff846a`):**
+  - *End to end:* the 11 cases above, each with its own Python writer and
+    netCDF build, against the `nc_` rename (`991ebdb7`): `fort.q`, `fort.a`
+    and `fort.t` **bitwise identical in all 11**; the netCDF dtopo case logs
+    `t0, tf, dt` = 0, 0.5, 0.5, now computed by Fortran from the file.
+  - *Fortran reads the time axis* (`test_topo_descriptor_crop.py`): the
+    times in `fort.geo` are right for a seconds axis, an "hours since" axis
+    (t = 0 at its first time, dt 1800 s), a GeoClaw-written axis starting at
+    30 s (kept), and an explicit `time_reference` (shifted by 60 s).
+  - *Stale files stop:* editing the dZ `units`, the time `units`, or a topo
+    file's `units` after `make data` stops with "changed since make data";
+    making the times non-uniform after `make data` stops. Before this
+    change the non-uniform case ran silently with the stale `t0`/`dt`.
+  - *Python:* the inspector, writer, `DTopography.read` and
+    `DTopoFile.time_reference` tests; the full suite passes (830 tests, with
+    the regression runs). The two netCDF goldens changed in their
+    descriptor lines only (`nc_y_increasing`/`nc_dim_order` replaced by
+    `nc_units`).
 
 **ASCII and netCDF (Kyle, 2026-10-22).** The windowing logic and the names
 apply to both formats wherever it makes sense, and any difference has to be
@@ -642,6 +797,42 @@ and storm files written by the isaac and ike examples and by the met tests
 are byte-identical before and after. New tests: a misspelled setting raises on
 `GriddedMetForcing` and on `Storm`, and invalid crops and shifts raise when
 set.
+
+### 2.10 Key-checked `.data` files across Clawpack
+
+*Status (2026-11-25): agreed (Kyle) as a follow-up after v5.15, in separate
+PRs per repository. Nothing in PR B depends on it.*
+
+**Why.** clawutil's `data_write` already writes every `ClawData` file
+(`claw.data`, `amr.data`, `regions.data`, ...) as `value =: key`, and
+`ClawData.read` parses by key. But no Fortran reader checks the keys:
+amrclaw and classic read by position (e.g. `read(inunit,*) xlower, ylower`
+in `amr2.f90`). If a release adds or reorders a parameter and a run pairs a
+new `.data` file with an old executable, or the reverse, every value after
+the change shifts by a line and is misread without a message. PR B (§2.8)
+closes this for `topo.data` and `dtopo.data`; the same check applies
+everywhere.
+
+**Plan.**
+
+- Use PR B's key-check helper in the amrclaw and classic readers, one data
+  file per PR, starting with `claw.data` and `amr.data`, which every run
+  reads.
+- Adopt the `None` convention for unset values at the same time.
+  `data_write` already writes Python `None` as the text `None`, which today's
+  positional readers would misread or fail on, so the two belong together.
+- Where the helper lives: **a copy per repository** (Randy, 2026-12-01).
+  The record of the options considered follows. There is no shared
+  Fortran library: clawutil ships Python and the Makefiles only, and amrclaw
+  and classic each have their own `opendatafile` (classic already carries a
+  copy of geoclaw's `get_value_count`). Options: a copy per repository (the
+  current pattern), or one Fortran source in clawutil that `Makefile.common`
+  compiles for every build, which avoids copies but changes the build across
+  repositories.
+
+**Verification.** As for PR B: results bitwise identical end to end before
+and after each reader change, and a test that a file in the old layout
+stops with a message to regenerate it.
 
 ## 3. Correction on record: clawpack/geoclaw#740
 
