@@ -17,11 +17,25 @@ from pathlib import Path
 
 import numpy as np
 
+from clawpack.geoclaw.coordinate_tools import CheckedSettings
 from clawpack.geoclaw.met.track import _Meta
 
 
-class GriddedMetForcing(object):
-    r"""Forcing read from external gridded wind/pressure field datasets."""
+class GriddedMetForcing(CheckedSettings):
+    r"""Forcing read from external gridded wind/pressure field datasets.
+
+    Settings are checked when set, as for ``topotools.TopoFile`` and
+    ``dtopotools.DTopoFile`` (see ``coordinate_tools.CheckedSettings``):
+    ``crop_extent`` must be ``[x1, x2, y1, y2]`` increasing in both
+    coordinates, or ``None``; ``x_shift``/``y_shift`` are floats; and a name
+    that is not a setting (``crop_exent``) raises ``AttributeError``.
+    """
+
+    __slots__ = ('meta', 'scaling', 'storm_time_scale', 'crop_extent',
+                 'ramp_width', 'x_shift', 'y_shift',
+                 'met_x_name', 'met_y_name', 'met_time_name', 'met_lon_wrap',
+                 'met_y_increasing', 'met_fill_value', 'met_fill_action',
+                 'met_time_offset', 'met_variable_map')
 
     # Units documented by each gridded storm format, used as a fallback for a
     # NetCDF met variable that carries no CF 'units' attribute.  OWI/NWS13

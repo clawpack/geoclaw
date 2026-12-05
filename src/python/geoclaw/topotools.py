@@ -1031,9 +1031,6 @@ class Topography(object):
          - *z_shift* (float) - added to the values, after *negate_z*.
          - *negate_z* (bool) - flip the sign of the values.
 
-        These settings act on this read only; none is stored on the object.
-        A file listed in ``setrun.py`` carries them on a :class:`TopoFile`,
-        whose ``read()`` calls this with them.
          - *nc_params* (dict) - options for NetCDF (`topo_type=4`) reading:
 
              - `z_var` (str): name of the elevation variable, if it cannot be
@@ -1041,13 +1038,18 @@ class Topography(object):
              - `assume_units` (str): unit to assume for the elevation variable
                when the file has **no** `units` attribute (e.g. `"m"`), treated
                as if the file had declared it -- so `assume_units="km"` also
-               converts.  Units are otherwise required and never silently
-               assumed: a file whose elevation variable lacks `units` raises
-               `ValueError`.  A *recognized* non-meter unit (e.g. `km`) is
+               converts.  Without it, such a file is read as meters with a
+               warning; `assume_units="m"` states that and silences the
+               warning.  A *recognized* non-meter unit (e.g. `km`) is
                converted to meters on read, with a warning; an unrecognized
                unit raises.  See `dev/design/units_policy.md`.
 
-        The first three might have already been set when instatiating object.
+        The first three attributes (`path`, `topo_type`, `unstructured`)
+        might have already been set when instatiating the object.
+
+        Other settings act on this read only; none is stored on the object.
+        A file listed in ``setrun.py`` carries them on a :class:`TopoFile`,
+        whose ``read()`` calls this function with those attributes passed in.
 
         """
 

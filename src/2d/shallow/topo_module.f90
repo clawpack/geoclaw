@@ -45,12 +45,13 @@ module topo_module
     real(kind=8), parameter :: CROP_TOL = 1.0d-6
 
     ! NetCDF descriptor fields — one slot per topo file, populated from the
-    ! key=value block in topo.data by read_netcdf_descriptor (type 4 only).
+    ! descriptor lines in topo.data by read_netcdf_descriptor (type 4 only;
+    ! nc_lon_wrap_offset is read with each entry's settings, for every type).
     character(len=64), allocatable :: nc_var_name(:)     ! topo variable name
     character(len=64), allocatable :: nc_x_name(:)     ! x coordinate variable name
     character(len=64), allocatable :: nc_y_name(:)     ! y coordinate variable name
-    logical,           allocatable :: nc_y_increasing(:) ! y rises with array index (logged only)
-    character(len=32), allocatable :: nc_dim_order(:)    ! e.g. 'y,x' (logged only)
+    character(len=256), allocatable :: nc_units(:)       ! z 'units' attribute at make data
+    logical,           allocatable :: nc_has_units(:)    ! the file had a 'units' attribute
     character(len=8),  allocatable :: nc_fill_action(:)  ! 'abort' or 'warn'
     real(kind=8),      allocatable :: nc_lon_wrap_offset(:) ! longitude 0-360 wrap: x_domain = x_file + lon_wrap_offset
     real(kind=8),      allocatable :: nc_scale_factor(:) ! multiply elevation by this on read (unit conversion -> meters)
@@ -62,7 +63,8 @@ module topo_module
     real(kind=8), allocatable :: topo_crop_extent(:,:)  ! (4,n): x1,x2,y1,y2 domain coords; all-zero=no crop
     integer,      allocatable :: topo_coarsen(:)         ! subsampling factor (1=none)
     integer,      allocatable :: topo_buffer(:)          ! buffer cells (grid points) around crop region
-    real(kind=8), allocatable :: topo_align(:,:)         ! (2,n): align offset; all-zero=none
+    real(kind=8), allocatable :: topo_align(:,:)         ! (2,n): align point (valid when topo_has_align)
+    logical, allocatable :: topo_has_align(:)            ! align given (None in topo.data = not given)
     real(kind=8), allocatable :: topo_x_shift(:)         ! x coordinate registration offset
     real(kind=8), allocatable :: topo_y_shift(:)         ! y coordinate registration offset
     real(kind=8), allocatable :: topo_z_shift(:)         ! bulk datum offset
@@ -84,13 +86,20 @@ module topo_module
     logical,      allocatable :: dtopo_negate_z(:)
 
     ! NetCDF descriptor values for type-4 dtopo files, parsed from the
-    ! key=value block in dtopo.data by read_dtopo_netcdf_descriptor.  The
-    ! time axis is carried as (t0, dt) in simulation seconds — computed by
-    ! Python's DTopoInspector — so Fortran never parses CF time metadata.
+    ! descriptor lines in dtopo.data by read_dtopo_netcdf_descriptor.  The
+    ! time axis stays in the file: read_dtopo_header reads it and computes
+    ! t = offset + dnc_time_scale * raw.  Units are resolved in Python; the
+    ! *_units strings are the attributes they came from, checked against the
+    ! file (dev/design/topo_input_roadmap.md §2.8).
     character(len=64), allocatable :: dnc_var_name(:), dnc_x_name(:), &
-                                      dnc_y_name(:), dnc_dim_order(:)
-    real(kind=8), allocatable :: dnc_lon_wrap_offset(:), dnc_t0(:), dnc_dt(:)
+                                      dnc_y_name(:), dnc_time_name(:)
+    character(len=256), allocatable :: dnc_units(:), dnc_time_units(:)
+    logical, allocatable :: dnc_has_units(:), dnc_has_time_units(:)
+    real(kind=8), allocatable :: dnc_lon_wrap_offset(:)
     real(kind=8), allocatable :: dnc_scale_factor(:) ! multiply deformation by this on read (-> meters)
+    real(kind=8), allocatable :: dnc_time_scale(:)   ! seconds per file time unit
+    real(kind=8), allocatable :: dnc_time_offset(:)  ! seconds (when dnc_has_time_offset)
+    logical, allocatable :: dnc_has_time_offset(:)   ! None: default t = 0 rule
     logical, allocatable :: dnc_has_descriptor(:)
 
     ! dtopo variables
@@ -144,6 +153,7 @@ contains
     subroutine read_topo_settings(restart,file_name)
 
         use geoclaw_module
+        use utility_module, only: read_keyed_line, is_none
 
         implicit none
 
@@ -159,6 +169,9 @@ contains
         ! Crop index locals (types 2/3 only)
         integer :: i_start, i_end, j_start, j_end
         real(kind=8) :: x1_c, x2_c, y1_c, y2_c
+        ! topo.data reading: every line is `value =: key` (read_keyed_line)
+        character(len=256) :: data_file
+        character(len=4096) :: val
         if (.not.module_setup) then
 
             ! Open and begin parameter file output
@@ -169,19 +182,23 @@ contains
 
 
             if (present(file_name)) then
-                call opendatafile(iunit, file_name)
+                data_file = file_name
             else
-                call opendatafile(iunit, 'topo.data')
+                data_file = 'topo.data'
             endif
+            call opendatafile(iunit, trim(data_file))
             ! Read in value to use in place of no_data_value in topofile
-            read(iunit,*) topo_missing
+            call read_keyed_line(iunit, data_file, 'topo_missing', val)
+            read(val,*) topo_missing
 
             ! Read in topography specification type
-            read(iunit,"(i1)") test_topography
+            call read_keyed_line(iunit, data_file, 'test_topography', val)
+            read(val,*) test_topography
 
             ! Primary topography type, read in topography files specified
             if (test_topography == 0) then
-                read(iunit,*) mtopofiles
+                call read_keyed_line(iunit, data_file, 'ntopofiles', val)
+                read(val,*) mtopofiles
 
                 if (mtopofiles == 0) then
                     write(GEO_PARM_UNIT,*) '   mtopofiles = 0'
@@ -212,16 +229,16 @@ contains
                 ! NetCDF descriptor arrays — allocated for all files; only
                 ! filled in for type 4 entries by read_netcdf_descriptor.
                 allocate(nc_var_name(mtopofiles), nc_x_name(mtopofiles))
-                allocate(nc_y_name(mtopofiles), nc_y_increasing(mtopofiles))
-                allocate(nc_dim_order(mtopofiles), nc_fill_action(mtopofiles))
+                allocate(nc_y_name(mtopofiles), nc_units(mtopofiles))
+                allocate(nc_has_units(mtopofiles), nc_fill_action(mtopofiles))
                 allocate(nc_lon_wrap_offset(mtopofiles), nc_fill_value(mtopofiles))
                 allocate(nc_scale_factor(mtopofiles))
                 allocate(nc_has_fill(mtopofiles))
                 nc_var_name      = ''
                 nc_x_name      = ''
                 nc_y_name      = ''
-                nc_y_increasing  = .true.
-                nc_dim_order     = 'y,x'
+                nc_units         = ''
+                nc_has_units     = .false.
                 nc_fill_action   = 'abort'
                 nc_lon_wrap_offset    = 0.0d0
                 nc_scale_factor  = 1.0d0
@@ -230,6 +247,7 @@ contains
 
                 allocate(topo_crop_extent(4, mtopofiles), topo_coarsen(mtopofiles))
                 allocate(topo_buffer(mtopofiles), topo_align(2, mtopofiles))
+                allocate(topo_has_align(mtopofiles))
                 allocate(topo_x_shift(mtopofiles), topo_y_shift(mtopofiles))
                 allocate(topo_z_shift(mtopofiles))
                 allocate(topo_negate_z(mtopofiles))
@@ -237,6 +255,7 @@ contains
                 topo_coarsen     = 1
                 topo_buffer      = 0
                 topo_align       = 0.0d0
+                topo_has_align   = .false.
                 topo_x_shift     = 0.0d0
                 topo_y_shift     = 0.0d0
                 topo_z_shift     = 0.0d0
@@ -252,8 +271,10 @@ contains
                 mtopofiles = mtopofiles - num_dtopo  ! decrement after allocates
 
                 do i=1,mtopofiles
-                    read(iunit,*) topofname(i)
-                    read(iunit,*) itopotype(i)
+                    call read_keyed_line(iunit, data_file, 'topo_path', val)
+                    read(val,*) topofname(i)
+                    call read_keyed_line(iunit, data_file, 'topo_type', val)
+                    read(val,*) itopotype(i)
 
                     ! Deprecation warning for topo_type=1 (unstructured).
                     if (abs(itopotype(i)) == 1) then
@@ -262,24 +283,44 @@ contains
                         print *, "  not supported and will produce incorrect results."
                     end if
 
-                    ! Read the 8 new preprocessing parameter lines present in
-                    ! topo.data for ALL file types (written by TopographyData.write()).
-                    read(iunit,*) topo_crop_extent(1,i), topo_crop_extent(2,i), &
-                                  topo_crop_extent(3,i), topo_crop_extent(4,i)
-                    read(iunit,*) topo_coarsen(i)
-                    read(iunit,*) topo_buffer(i)
-                    read(iunit,*) topo_align(1,i), topo_align(2,i)
-                    read(iunit,*) topo_x_shift(i)
-                    read(iunit,*) topo_y_shift(i)
-                    read(iunit,*) topo_z_shift(i)
-                    read(iunit,*) topo_negate_z(i)
+                    ! The per-file settings lines, present for ALL file types
+                    ! (written by TopographyData.write()).  An unset crop or
+                    ! align is None; an unset crop is kept as the all-zero
+                    ! sentinel (never a valid crop, which needs x1 < x2), and
+                    ! align has its own flag because [0, 0] is a valid align.
+                    call read_keyed_line(iunit, data_file, 'crop_extent', val)
+                    if (.not. is_none(val)) read(val,*) topo_crop_extent(:,i)
+                    call read_keyed_line(iunit, data_file, 'coarsen', val)
+                    read(val,*) topo_coarsen(i)
+                    call read_keyed_line(iunit, data_file, 'buffer', val)
+                    read(val,*) topo_buffer(i)
+                    call read_keyed_line(iunit, data_file, 'align', val)
+                    topo_has_align(i) = .not. is_none(val)
+                    if (topo_has_align(i)) read(val,*) topo_align(:,i)
+                    call read_keyed_line(iunit, data_file, 'x_shift', val)
+                    read(val,*) topo_x_shift(i)
+                    call read_keyed_line(iunit, data_file, 'y_shift', val)
+                    read(val,*) topo_y_shift(i)
+                    call read_keyed_line(iunit, data_file, 'z_shift', val)
+                    read(val,*) topo_z_shift(i)
+                    call read_keyed_line(iunit, data_file, 'negate_z', val)
+                    read(val,*) topo_negate_z(i)
+                    call read_keyed_line(iunit, data_file, 'lon_wrap_offset', val)
+                    read(val,*) nc_lon_wrap_offset(i)
+                    if (abs(itopotype(i)) /= 4 .and. &
+                            nc_lon_wrap_offset(i) /= 0.0d0) then
+                        print *, "ERROR in read_topo_settings: lon_wrap_offset ", &
+                            "is only implemented for NetCDF (topo_type 4); ", &
+                            trim(topofname(i)), " has type ", itopotype(i)
+                        stop 1
+                    end if
 
                     ! Preprocessing is not supported for topo_type=1.
                     if (abs(itopotype(i)) == 1 .and. ( &
                             any(topo_crop_extent(:,i) /= 0.0d0) .or. &
                             topo_coarsen(i) > 1 .or. &
                             topo_buffer(i) /= 0 .or. &
-                            any(topo_align(:,i) /= 0.0d0) .or. &
+                            topo_has_align(i) .or. &
                             topo_negate_z(i) .or. &
                             topo_x_shift(i) /= 0.0d0 .or. &
                             topo_y_shift(i) /= 0.0d0 .or. &
@@ -289,10 +330,10 @@ contains
                         stop 1
                     end if
 
-                    ! For NetCDF files, read the optional key=value descriptor
-                    ! block that follows the preprocessing lines.
+                    ! For NetCDF files, read the descriptor lines that follow
+                    ! the settings lines.
                     if (abs(itopotype(i)) == 4) then
-                        call read_netcdf_descriptor(iunit, i)
+                        call read_netcdf_descriptor(iunit, i, data_file)
 
                         ! Authoritative coordinate-system gate: antimeridian
                         ! longitude wrapping is only meaningful on a lon-lat
@@ -378,13 +419,13 @@ contains
                             call apply_align_buffer_coarsen(i_start, i_end, &
                                 mxtopo(i), xlowtopo(i), dxtopo(i), &
                                 topo_align(1,i) - topo_x_shift(i), &
-                                any(topo_align(:,i) /= 0.0d0), &
+                                topo_has_align(i), &
                                 max(1, topo_coarsen(i)), topo_buffer(i), &
                                 topofname(i), 'x')
                             call apply_align_buffer_coarsen(j_start, j_end, &
                                 mytopo(i), ylowtopo(i), dytopo(i), &
                                 topo_align(2,i) - topo_y_shift(i), &
-                                any(topo_align(:,i) /= 0.0d0), &
+                                topo_has_align(i), &
                                 max(1, topo_coarsen(i)), topo_buffer(i), &
                                 topofname(i), 'y')
 
@@ -610,19 +651,28 @@ contains
             ! Simple jump discontinuity in bathymetry
             else if (test_topography == 1) then
                 topo_finalized = .true.
-                read(iunit,"(d16.8)") topo_location
-                read(iunit,"(d16.8)") topo_left
-                read(iunit,"(d16.8)") topo_right
+                call read_keyed_line(iunit, data_file, 'topo_location', val)
+                read(val,*) topo_location
+                call read_keyed_line(iunit, data_file, 'topo_left', val)
+                read(val,*) topo_left
+                call read_keyed_line(iunit, data_file, 'topo_right', val)
+                read(val,*) topo_right
 
             ! Idealized ocean shelf
             else if (test_topography == 2 .or. test_topography == 3) then
                 topo_finalized = .true.
-                read(iunit,"(d16.8)") topo_x0
-                read(iunit,"(d16.8)") topo_x1
-                read(iunit,"(d16.8)") topo_x2
-                read(iunit,"(d16.8)") topo_basin_depth
-                read(iunit,"(d16.8)") topo_shelf_depth
-                read(iunit,"(d16.8)") topo_beach_slope
+                call read_keyed_line(iunit, data_file, 'x0', val)
+                read(val,*) topo_x0
+                call read_keyed_line(iunit, data_file, 'x1', val)
+                read(val,*) topo_x1
+                call read_keyed_line(iunit, data_file, 'x2', val)
+                read(val,*) topo_x2
+                call read_keyed_line(iunit, data_file, 'basin_depth', val)
+                read(val,*) topo_basin_depth
+                call read_keyed_line(iunit, data_file, 'shelf_depth', val)
+                read(val,*) topo_shelf_depth
+                call read_keyed_line(iunit, data_file, 'beach_slope', val)
+                read(val,*) topo_beach_slope
                 topo_shelf_slope = (topo_basin_depth - topo_shelf_depth) &
                                             / (topo_x0 - topo_x1)
             else
@@ -1493,6 +1543,10 @@ contains
                         len_trim(nc_var_name(topo_idx)) > 0) then
                     call check_netcdf_error(nf90_inq_varid(nc_file, &
                         trim(nc_var_name(topo_idx)), z_var_id))
+                    ! The scale factor was derived from this attribute.
+                    call check_units_unchanged(nc_file, z_var_id, &
+                        nc_units(topo_idx), nc_has_units(topo_idx), &
+                        fname, 'topo.data')
                 else
                     z_var_id = -1
                     do n = 1, num_vars
@@ -1597,7 +1651,7 @@ contains
                     ! runs, so first/last true bound the window.
                     if (present(topo_idx)) then
                         cf4 = max(1, topo_coarsen(topo_idx))
-                        has_al4 = any(topo_align(:,topo_idx) /= 0.0d0)
+                        has_al4 = topo_has_align(topo_idx)
                         ! Align targets are in domain coordinates; xlocs now
                         ! include lon_wrap_offset but not topo_x_shift, so shift the
                         ! x target into the same frame.
@@ -1721,6 +1775,7 @@ contains
     subroutine read_dtopo_settings(file_name)
 
         use geoclaw_module
+        use utility_module, only: read_keyed_line, is_none
 
         implicit none
 
@@ -1735,6 +1790,10 @@ contains
         ! Unsupported preprocessing values: read, guarded, then discarded
         real(kind=8) :: dtopo_crop(4), dtopo_align_v(2)
         integer :: dtopo_coarsen_v, dtopo_buffer_v
+        logical :: dtopo_has_crop, dtopo_has_align
+        ! dtopo.data reading: every line is `value =: key` (read_keyed_line)
+        character(len=256) :: data_file
+        character(len=4096) :: val
 
         write(GEO_PARM_UNIT,*) ' '
         write(GEO_PARM_UNIT,*) '--------------------------------------------'
@@ -1742,12 +1801,14 @@ contains
         write(GEO_PARM_UNIT,*) '-------------'
 
         if (present(file_name)) then
-            call opendatafile(iunit,file_name)
+            data_file = file_name
         else
-            call opendatafile(iunit,'dtopo.data')
+            data_file = 'dtopo.data'
         endif
+        call opendatafile(iunit, trim(data_file))
 
-        read(iunit,*) num_dtopo
+        call read_keyed_line(iunit, data_file, 'mdtopofiles', val)
+        read(val,*) num_dtopo
         write(GEO_PARM_UNIT,*) '   num dtopo files = ',num_dtopo
         if (num_dtopo == 0) then
             return
@@ -1773,49 +1834,78 @@ contains
         dtopo_negate_z = .false.
 
         allocate(dnc_var_name(num_dtopo),dnc_x_name(num_dtopo))
-        allocate(dnc_y_name(num_dtopo),dnc_dim_order(num_dtopo))
-        allocate(dnc_lon_wrap_offset(num_dtopo),dnc_t0(num_dtopo),dnc_dt(num_dtopo))
-        allocate(dnc_scale_factor(num_dtopo))
+        allocate(dnc_y_name(num_dtopo),dnc_time_name(num_dtopo))
+        allocate(dnc_units(num_dtopo),dnc_time_units(num_dtopo))
+        allocate(dnc_has_units(num_dtopo),dnc_has_time_units(num_dtopo))
+        allocate(dnc_lon_wrap_offset(num_dtopo))
+        allocate(dnc_scale_factor(num_dtopo),dnc_time_scale(num_dtopo))
+        allocate(dnc_time_offset(num_dtopo),dnc_has_time_offset(num_dtopo))
         allocate(dnc_has_descriptor(num_dtopo))
         dnc_var_name = ''
         dnc_x_name = ''
         dnc_y_name = ''
-        dnc_dim_order = ''
+        dnc_time_name = ''
+        dnc_units = ''
+        dnc_time_units = ''
+        dnc_has_units = .false.
+        dnc_has_time_units = .false.
         dnc_lon_wrap_offset = 0.0d0
         dnc_scale_factor = 1.0d0
-        dnc_t0 = 0.0d0
-        dnc_dt = 0.0d0
+        dnc_time_scale = 1.0d0
+        dnc_time_offset = 0.0d0
+        dnc_has_time_offset = .false.
         dnc_has_descriptor = .false.
 
         do i=1,num_dtopo
-            read(iunit,*) dtopofname(i)
-            read(iunit,*) dtopotype(i)
+            call read_keyed_line(iunit, data_file, 'dtopo_path', val)
+            read(val,*) dtopofname(i)
+            call read_keyed_line(iunit, data_file, 'dtopo_type', val)
+            read(val,*) dtopotype(i)
 
-            ! Read the 8 preprocessing lines (same per-file block as
-            ! topo.data, written by DTopoData.write()).  x_shift, y_shift,
-            ! z_shift and negate_z are implemented for dtopography; fail
-            ! loudly on the rest rather than silently ignoring them.
-            read(iunit,*) dtopo_crop(1), dtopo_crop(2), dtopo_crop(3), dtopo_crop(4)
-            read(iunit,*) dtopo_coarsen_v
-            read(iunit,*) dtopo_buffer_v
-            read(iunit,*) dtopo_align_v(1), dtopo_align_v(2)
-            read(iunit,*) dtopo_x_shift(i)
-            read(iunit,*) dtopo_y_shift(i)
-            read(iunit,*) dtopo_z_shift(i)
-            read(iunit,*) dtopo_negate_z(i)
+            ! The per-file settings lines (same as topo.data, written by
+            ! DTopoData.write()).  x_shift, y_shift, z_shift and negate_z are
+            ! implemented for dtopography; fail loudly on the rest rather
+            ! than silently ignoring them (mandli/geoclaw#15).
+            call read_keyed_line(iunit, data_file, 'crop_extent', val)
+            dtopo_has_crop = .not. is_none(val)
+            if (dtopo_has_crop) read(val,*) dtopo_crop
+            call read_keyed_line(iunit, data_file, 'coarsen', val)
+            read(val,*) dtopo_coarsen_v
+            call read_keyed_line(iunit, data_file, 'buffer', val)
+            read(val,*) dtopo_buffer_v
+            call read_keyed_line(iunit, data_file, 'align', val)
+            dtopo_has_align = .not. is_none(val)
+            if (dtopo_has_align) read(val,*) dtopo_align_v
+            call read_keyed_line(iunit, data_file, 'x_shift', val)
+            read(val,*) dtopo_x_shift(i)
+            call read_keyed_line(iunit, data_file, 'y_shift', val)
+            read(val,*) dtopo_y_shift(i)
+            call read_keyed_line(iunit, data_file, 'z_shift', val)
+            read(val,*) dtopo_z_shift(i)
+            call read_keyed_line(iunit, data_file, 'negate_z', val)
+            read(val,*) dtopo_negate_z(i)
+            call read_keyed_line(iunit, data_file, 'lon_wrap_offset', val)
+            read(val,*) dnc_lon_wrap_offset(i)
 
-            if (any(dtopo_crop /= 0.0d0) .or. dtopo_coarsen_v > 1 .or. &
-                    dtopo_buffer_v /= 0 .or. any(dtopo_align_v /= 0.0d0)) then
+            if (dtopo_has_crop .or. dtopo_coarsen_v > 1 .or. &
+                    dtopo_buffer_v /= 0 .or. dtopo_has_align) then
                 print *, "ERROR: only x_shift, y_shift, z_shift and negate_z"
-                print *, "  preprocessing are implemented for dtopography files."
+                print *, "  preprocessing are implemented for dtopography files"
+                print *, "  (crop/coarsen: mandli/geoclaw#15)."
                 print *, "  Unsupported attribute set for file: ", trim(dtopofname(i))
                 stop 1
             end if
+            if (abs(dtopotype(i)) /= 4 .and. dnc_lon_wrap_offset(i) /= 0.0d0) then
+                print *, "ERROR in read_dtopo_settings: lon_wrap_offset is ", &
+                    "only implemented for NetCDF dtopo (type 4); ", &
+                    trim(dtopofname(i)), " has type ", dtopotype(i)
+                stop 1
+            end if
 
-            ! For NetCDF files, read the key=value descriptor block that
-            ! follows the preprocessing lines (written by DTopoData.write()).
+            ! For NetCDF files, read the descriptor lines that follow the
+            ! settings lines (written by DTopoData.write()).
             if (abs(dtopotype(i)) == 4) then
-                call read_dtopo_netcdf_descriptor(iunit, i)
+                call read_dtopo_netcdf_descriptor(iunit, i, data_file)
 
                 ! Authoritative coordinate-system gate (mirrors the topo gate in
                 ! read_topo_settings): antimeridian longitude wrapping is only
@@ -1844,6 +1934,8 @@ contains
                 xhidtopo(i),yhidtopo(i),tfdtopo(i),dxdtopo(i),dydtopo(i), &
                 dtdtopo(i), i)
             mdtopo(i) = mxdtopo(i) * mydtopo(i) * mtdtopo(i)
+            write(GEO_PARM_UNIT,*) '   t0, tf, dt:', t0dtopo(i), tfdtopo(i), &
+                dtdtopo(i)
 
             ! Apply coordinate registration shifts to the stored domain
             ! extents (domain = file + shift), mirroring the topo handling
@@ -1858,7 +1950,8 @@ contains
             end if
         enddo
 
-        read(iunit,*) dt_max_dtopo  
+        call read_keyed_line(iunit, data_file, 'dt_max_dtopo', val)
+        read(val,*) dt_max_dtopo
         !  largest allowable dt while dtopo is moving
 
 
@@ -2123,8 +2216,12 @@ contains
 #ifdef NETCDF
         integer(kind=4) :: nc_file, x_dim_id, y_dim_id, x_var_id, y_var_id
         integer(kind=4) :: z_var_id, num_dims, dim_ids(3), n
+        integer(kind=4) :: t_var_id
         character(len=64) :: dim_name
-        real(kind=8), allocatable :: xlocs(:), ylocs(:)
+        character(len=256) :: lower_units
+        real(kind=8), allocatable :: xlocs(:), ylocs(:), tlocs(:)
+        real(kind=8) :: t_offset, step
+        integer :: k
 #endif
 
         ! Open file
@@ -2276,10 +2373,61 @@ contains
                 dy = abs(ylocs(2) - ylocs(1))
                 deallocate(xlocs, ylocs)
 
-                ! Time axis from the descriptor: simulation seconds, uniform
-                ! spacing validated by Python's DTopoInspector.
-                t0 = dnc_t0(dtopo_idx)
-                dt = dnc_dt(dtopo_idx)
+                ! Units were resolved in Python from these attributes.
+                call check_units_unchanged(nc_file, z_var_id, &
+                    dnc_units(dtopo_idx), dnc_has_units(dtopo_idx), &
+                    fname, 'dtopo.data')
+                call check_netcdf_error(nf90_inq_varid(nc_file, &
+                    trim(dnc_time_name(dtopo_idx)), t_var_id))
+                call check_units_unchanged(nc_file, t_var_id, &
+                    dnc_time_units(dtopo_idx), dnc_has_time_units(dtopo_idx), &
+                    fname, 'dtopo.data')
+
+                ! Time axis from the file: t = offset + time_scale * raw
+                ! (dev/design/topo_input_roadmap.md §2.8).  With no offset in
+                ! dtopo.data the default applies: a duration axis is used as
+                ! written; a dated axis ("<unit> since <date>") starts at its
+                ! reference date if GeoClaw wrote it (geoclaw_time_reference),
+                ! else at its first time.
+                allocate(tlocs(mt))
+                call check_netcdf_error(nf90_get_var(nc_file, t_var_id, &
+                    tlocs, start=(/ 1 /), count=(/ mt /)))
+                if (dnc_has_time_offset(dtopo_idx)) then
+                    t_offset = dnc_time_offset(dtopo_idx)
+                else
+                    lower_units = dnc_time_units(dtopo_idx)
+                    do k = 1, len_trim(lower_units)
+                        if (lower_units(k:k) >= 'A' .and. &
+                            lower_units(k:k) <= 'Z') lower_units(k:k) = &
+                            achar(iachar(lower_units(k:k)) + 32)
+                    end do
+                    if (index(lower_units, ' since ') > 0 .and. &
+                        nf90_inquire_attribute(nc_file, t_var_id, &
+                            'geoclaw_time_reference') /= nf90_noerr) then
+                        t_offset = -dnc_time_scale(dtopo_idx) * tlocs(1)
+                    else
+                        t_offset = 0.0d0
+                    end if
+                end if
+                tlocs = t_offset + dnc_time_scale(dtopo_idx) * tlocs
+
+                ! Frames are indexed as (t - t0)/dt in topo_update, so the
+                ! spacing must be uniform (same tolerance as Python).
+                t0 = tlocs(1)
+                dt = 0.0d0
+                if (mt > 1) dt = tlocs(2) - tlocs(1)
+                do k = 2, mt
+                    step = tlocs(k) - tlocs(k-1)
+                    if (dt <= 0.0d0 .or. abs(step - dt) > 1.0d-6*abs(dt)) then
+                        print *, 'ERROR: the time axis of dtopo file'
+                        print *, '   ', trim(fname)
+                        print *, '  is not uniformly increasing (step ', &
+                            step, ' s after ', dt, ' s).  GeoClaw requires'
+                        print *, '  uniform time spacing; resample the file.'
+                        stop 1
+                    end if
+                end do
+                deallocate(tlocs)
                 tf = t0 + dt*(mt-1)
 
                 call check_netcdf_error(nf90_close(nc_file))
@@ -2523,93 +2671,53 @@ contains
 #endif
 
     ! ========================================================================
-    ! subroutine read_netcdf_descriptor(iunit, idx)
+    ! subroutine read_netcdf_descriptor(iunit, idx, data_file)
     !
-    ! Read the optional key=value block that follows the topo_type line in
-    ! topo.data for a type-4 (NetCDF) entry.  Lines are consumed until either
-    ! a blank line or EOF is reached.  Parsed values are stored in the module-
-    ! level nc_* arrays at position idx.
+    ! Read the descriptor lines that follow the settings lines of a type-4
+    ! (NetCDF) entry in topo.data, in this order, checking each key:
     !
-    ! Format (Python DescriptorWriter output):
-    !   var_name        = z
-    !   x_name          = longitude
-    !   y_name          = latitude
-    !   lon_wrap_offset = 0.0
-    !   y_increasing    = False
-    !   dim_order       = y,x
-    !   fill_value      = -9999.0
-    !   fill_action     = abort
+    !   'z'                  =: nc_var_name
+    !   'lon'                =: nc_x_name
+    !   'lat'                =: nc_y_name
+    !   'm'                  =: nc_units           (None: no attribute)
+    !   1.0                  =: nc_scale_factor
+    !   None                 =: nc_fill_value      (None: the file has none)
+    !   'abort'              =: nc_fill_action
     !
-    ! Unknown keys produce a warning and are skipped.  crop_bounds, written by
-    ! older versions, is an error: the crop now comes only from the entry's
-    ! crop_extent line, and an old file whose crop was carried by crop_bounds
-    ! alone would otherwise load the wrong window without a message.
+    ! Parsed values are stored in the module-level nc_* arrays at position
+    ! idx.  The entry's lon_wrap_offset is read with the settings lines.  A
+    ! file from an older GeoClaw (a key = value block, possibly with the
+    ! crop_bounds line Fortran once preferred to crop_extent) stops in
+    ! read_keyed_line.
     ! ========================================================================
-    subroutine read_netcdf_descriptor(iunit, idx)
+    subroutine read_netcdf_descriptor(iunit, idx, data_file)
 
         use geoclaw_module, only: GEO_PARM_UNIT
+        use utility_module, only: read_keyed_line, is_none
 
         implicit none
 
         integer, intent(in) :: iunit, idx
+        character(len=*), intent(in) :: data_file
 
-        character(len=512) :: line, key, val
-        integer :: eq_pos, comment_pos, ios
+        character(len=4096) :: val
 
-        do
-            read(iunit, '(a)', iostat=ios) line
-            if (ios /= 0) exit          ! EOF
-
-            ! Strip inline comment (! character)
-            comment_pos = index(line, '!')
-            if (comment_pos > 0) line = line(1:comment_pos-1)
-            line = adjustl(trim(line))
-
-            ! Blank line terminates the descriptor block
-            if (len_trim(line) == 0) exit
-
-            ! Skip lines without an '=' sign
-            eq_pos = index(line, '=')
-            if (eq_pos == 0) cycle
-
-            key = adjustl(trim(line(1:eq_pos-1)))
-            val = adjustl(trim(line(eq_pos+1:)))
-
-            select case (trim(key))
-                case ('var_name')
-                    nc_var_name(idx) = trim(val)
-                case ('x_name')
-                    nc_x_name(idx) = trim(val)
-                case ('y_name')
-                    nc_y_name(idx) = trim(val)
-                case ('lon_wrap_offset')
-                    read(val, *) nc_lon_wrap_offset(idx)
-                case ('scale_factor')
-                    read(val, *) nc_scale_factor(idx)
-                case ('y_increasing')
-                    ! Python writes the bool as 'True'/'False'; list-directed
-                    ! logical read accepts the leading T/F.  Logged only.
-                    read(val, *) nc_y_increasing(idx)
-                case ('dim_order')
-                    nc_dim_order(idx) = trim(val)
-                case ('fill_value')
-                    read(val, *) nc_fill_value(idx)
-                    nc_has_fill(idx) = .true.
-                case ('fill_action')
-                    nc_fill_action(idx) = trim(val)
-                case ('crop_bounds')
-                    print *, "ERROR: topo.data was written by an older GeoClaw: ", &
-                        "the NetCDF descriptor for"
-                    print *, "  ", trim(topofname(idx))
-                    print *, "  has a crop_bounds line, which is no longer used ", &
-                        "(the crop is crop_extent)."
-                    print *, "  Regenerate topo.data with 'make data'."
-                    stop 1
-                case default
-                    write(GEO_PARM_UNIT, *) 'WARNING: Unknown NetCDF descriptor key: ', &
-                        trim(key)
-            end select
-        end do
+        call read_keyed_line(iunit, data_file, 'nc_var_name', val)
+        read(val,*) nc_var_name(idx)
+        call read_keyed_line(iunit, data_file, 'nc_x_name', val)
+        read(val,*) nc_x_name(idx)
+        call read_keyed_line(iunit, data_file, 'nc_y_name', val)
+        read(val,*) nc_y_name(idx)
+        call read_keyed_line(iunit, data_file, 'nc_units', val)
+        nc_has_units(idx) = .not. is_none(val)
+        if (nc_has_units(idx)) read(val,*) nc_units(idx)
+        call read_keyed_line(iunit, data_file, 'nc_scale_factor', val)
+        read(val,*) nc_scale_factor(idx)
+        call read_keyed_line(iunit, data_file, 'nc_fill_value', val)
+        nc_has_fill(idx) = .not. is_none(val)
+        if (nc_has_fill(idx)) read(val,*) nc_fill_value(idx)
+        call read_keyed_line(iunit, data_file, 'nc_fill_action', val)
+        read(val,*) nc_fill_action(idx)
 
         ! Log what was parsed
         write(GEO_PARM_UNIT, *) '  NetCDF descriptor for topo file ', idx, ':'
@@ -2618,7 +2726,7 @@ contains
         write(GEO_PARM_UNIT, *) '    y_name          = ', trim(nc_y_name(idx))
         write(GEO_PARM_UNIT, *) '    lon_wrap_offset = ', nc_lon_wrap_offset(idx)
         write(GEO_PARM_UNIT, *) '    scale_factor    = ', nc_scale_factor(idx)
-        write(GEO_PARM_UNIT, *) '    y_increasing    = ', nc_y_increasing(idx)
+        write(GEO_PARM_UNIT, *) '    units           = ', trim(nc_units(idx))
         write(GEO_PARM_UNIT, *) '    fill_action     = ', trim(nc_fill_action(idx))
         if (nc_has_fill(idx)) &
             write(GEO_PARM_UNIT, *) '    fill_value     = ', nc_fill_value(idx)
@@ -2626,86 +2734,59 @@ contains
     end subroutine read_netcdf_descriptor
 
     ! ========================================================================
-    ! subroutine read_dtopo_netcdf_descriptor(iunit, idx)
+    ! subroutine read_dtopo_netcdf_descriptor(iunit, idx, data_file)
     !
-    ! Read the key=value block that follows the preprocessing lines in
-    ! dtopo.data for a type-4 (NetCDF) entry.  Same parser contract as
-    ! read_netcdf_descriptor: lines are consumed until a blank line or EOF.
-    ! Parsed values are stored in the module-level dnc_* arrays at idx.
+    ! Read the descriptor lines that follow the settings lines of a type-4
+    ! (NetCDF) entry in dtopo.data, in this order, checking each key:
     !
-    ! Format (Python DescriptorWriter.write_dtopo_descriptor output):
-    !   var_name        = dz
-    !   x_name          = lon
-    !   y_name          = lat
-    !   time_name       = time
-    !   lon_wrap_offset = 0.0
-    !   y_increasing    = True
-    !   dim_order       = time,y,x
-    !   t0              = 0.0
-    !   dt              = 0.5
+    !   'dz'                 =: nc_var_name
+    !   'lon'                =: nc_x_name
+    !   'lat'                =: nc_y_name
+    !   'time'               =: nc_time_name
+    !   'm'                  =: nc_units        (None: no attribute)
+    !   1.0                  =: nc_scale_factor
+    !   'seconds'            =: nc_time_units   (None: no attribute)
+    !   1.0                  =: nc_time_scale
+    !   None                 =: nc_time_offset  (None: default t = 0 rule)
     !
-    ! t0/dt are in simulation seconds (computed by Python's DTopoInspector,
-    ! which also validates uniform time spacing), so Fortran never parses
-    ! the file's time variable.  time_name and y_increasing are informational:
-    ! the y-axis direction is detected from the coordinates at read time.
+    ! Parsed values are stored in the module-level dnc_* arrays at idx.  The
+    ! entry's lon_wrap_offset is read with the settings lines.  The time axis
+    ! itself is read from the file in read_dtopo_header; the y direction and
+    ! the dimension order are detected from the file.
     ! ========================================================================
-    subroutine read_dtopo_netcdf_descriptor(iunit, idx)
+    subroutine read_dtopo_netcdf_descriptor(iunit, idx, data_file)
 
         use geoclaw_module, only: GEO_PARM_UNIT
+        use utility_module, only: read_keyed_line, is_none
 
         implicit none
 
         integer, intent(in) :: iunit, idx
+        character(len=*), intent(in) :: data_file
 
-        character(len=512) :: line, key, val
-        integer :: eq_pos, comment_pos, ios
+        character(len=4096) :: val
 
-        do
-            read(iunit, '(a)', iostat=ios) line
-            if (ios /= 0) exit          ! EOF
-
-            ! Strip inline comment (! character)
-            comment_pos = index(line, '!')
-            if (comment_pos > 0) line = line(1:comment_pos-1)
-            line = adjustl(trim(line))
-
-            ! Blank line terminates the descriptor block
-            if (len_trim(line) == 0) exit
-
-            ! Skip lines without an '=' sign
-            eq_pos = index(line, '=')
-            if (eq_pos == 0) cycle
-
-            key = adjustl(trim(line(1:eq_pos-1)))
-            val = adjustl(trim(line(eq_pos+1:)))
-
-            select case (trim(key))
-                case ('var_name')
-                    dnc_var_name(idx) = trim(val)
-                case ('x_name')
-                    dnc_x_name(idx) = trim(val)
-                case ('y_name')
-                    dnc_y_name(idx) = trim(val)
-                case ('time_name')
-                    continue    ! informational; t0/dt carried directly
-                case ('lon_wrap_offset')
-                    read(val, *) dnc_lon_wrap_offset(idx)
-                case ('scale_factor')
-                    read(val, *) dnc_scale_factor(idx)
-                case ('y_increasing')
-                    continue    ! detected from coordinates at read time
-                case ('dim_order')
-                    dnc_dim_order(idx) = trim(val)
-                case ('t0')
-                    read(val, *) dnc_t0(idx)
-                case ('dt')
-                    read(val, *) dnc_dt(idx)
-                case default
-                    write(GEO_PARM_UNIT, *) &
-                        'WARNING: Unknown dtopo NetCDF descriptor key: ', &
-                        trim(key)
-            end select
-        end do
+        call read_keyed_line(iunit, data_file, 'nc_var_name', val)
+        read(val,*) dnc_var_name(idx)
+        call read_keyed_line(iunit, data_file, 'nc_x_name', val)
+        read(val,*) dnc_x_name(idx)
+        call read_keyed_line(iunit, data_file, 'nc_y_name', val)
+        read(val,*) dnc_y_name(idx)
+        call read_keyed_line(iunit, data_file, 'nc_time_name', val)
+        read(val,*) dnc_time_name(idx)
+        call read_keyed_line(iunit, data_file, 'nc_units', val)
+        dnc_has_units(idx) = .not. is_none(val)
+        if (dnc_has_units(idx)) read(val,*) dnc_units(idx)
+        call read_keyed_line(iunit, data_file, 'nc_scale_factor', val)
+        read(val,*) dnc_scale_factor(idx)
+        call read_keyed_line(iunit, data_file, 'nc_time_units', val)
+        dnc_has_time_units(idx) = .not. is_none(val)
+        if (dnc_has_time_units(idx)) read(val,*) dnc_time_units(idx)
+        call read_keyed_line(iunit, data_file, 'nc_time_scale', val)
+        read(val,*) dnc_time_scale(idx)
+        call read_keyed_line(iunit, data_file, 'nc_time_offset', val)
+        dnc_has_time_offset(idx) = .not. is_none(val)
+        if (dnc_has_time_offset(idx)) read(val,*) dnc_time_offset(idx)
 
         dnc_has_descriptor(idx) = .true.
 
@@ -2716,12 +2797,80 @@ contains
         write(GEO_PARM_UNIT, *) '    y_name          = ', trim(dnc_y_name(idx))
         write(GEO_PARM_UNIT, *) '    lon_wrap_offset = ', dnc_lon_wrap_offset(idx)
         write(GEO_PARM_UNIT, *) '    scale_factor    = ', dnc_scale_factor(idx)
-        write(GEO_PARM_UNIT, *) '    t0             = ', dnc_t0(idx)
-        write(GEO_PARM_UNIT, *) '    dt             = ', dnc_dt(idx)
+        write(GEO_PARM_UNIT, *) '    time_name       = ', trim(dnc_time_name(idx))
+        write(GEO_PARM_UNIT, *) '    time_units      = ', trim(dnc_time_units(idx))
+        write(GEO_PARM_UNIT, *) '    time_scale      = ', dnc_time_scale(idx)
+        if (dnc_has_time_offset(idx)) &
+            write(GEO_PARM_UNIT, *) '    time_offset     = ', dnc_time_offset(idx)
 
     end subroutine read_dtopo_netcdf_descriptor
 
 #ifdef NETCDF
+    ! ========================================================================
+    ! subroutine check_units_unchanged(nc_file, var_id, expected, has_expected,
+    !                                  fname, data_file)
+    !
+    ! Stop if the 'units' attribute of var_id differs from the one Python
+    ! resolved at make data (expected; has_expected false means "absent").
+    ! Python derived a unit conversion from it, so a changed attribute means
+    ! the conversion in the .data file is stale.  Fortran compares strings
+    ! only; it never interprets a unit.
+    ! ========================================================================
+    subroutine check_units_unchanged(nc_file, var_id, expected, has_expected, &
+                                     fname, data_file)
+        use netcdf
+        implicit none
+        integer(kind=4), intent(in) :: nc_file, var_id
+        character(len=*), intent(in) :: expected, fname, data_file
+        logical, intent(in) :: has_expected
+
+        integer(kind=4) :: alen, status
+        character(len=256) :: found, var_name
+        logical :: has_found
+        integer :: k
+
+        found = ''
+        status = nf90_inquire_attribute(nc_file, var_id, 'units', len=alen)
+        has_found = (status == nf90_noerr)
+        if (has_found .and. alen > len(found)) then
+            print *, 'ERROR: units attribute longer than 256 characters in'
+            print *, '   ', trim(fname)
+            stop 1
+        end if
+        if (has_found) then
+            call check_netcdf_error(nf90_get_att(nc_file, var_id, 'units', &
+                                                 found))
+            do k = 1, len(found)
+                if (found(k:k) == achar(0)) found(k:k) = ' '
+            end do
+        end if
+        if ((has_found .neqv. has_expected) .or. (has_found .and. &
+                trim(adjustl(found)) /= trim(adjustl(expected)))) then
+            call check_netcdf_error(nf90_inquire_variable(nc_file, var_id, &
+                                                          name=var_name))
+            print *, 'ERROR: ', trim(fname)
+            print *, '  changed since make data: units of ', trim(var_name), &
+                ' are now ', trim(unit_text(has_found, found)), ', ', &
+                trim(data_file), ' has ', trim(unit_text(has_expected, expected))
+            print *, '  Regenerate ', trim(data_file), " with 'make data'."
+            stop 1
+        end if
+
+    contains
+
+        function unit_text(present_, text) result(out)
+            logical, intent(in) :: present_
+            character(len=*), intent(in) :: text
+            character(len=258) :: out
+            if (present_) then
+                out = "'" // trim(adjustl(text)) // "'"
+            else
+                out = '(none)'
+            end if
+        end function unit_text
+
+    end subroutine check_units_unchanged
+
     subroutine get_dim_info(nc_file, ndims, x_dim_id, x_dim_name, mx, &
         y_dim_id, y_dim_name, my)
         use netcdf

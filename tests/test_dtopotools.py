@@ -352,9 +352,9 @@ def test_dtopo_netcdf_read_converts_units(tmp_path):
 
 @pytest.mark.python
 @pytest.mark.netcdf
-def test_dtopo_netcdf_missing_units_raises(tmp_path):
+def test_dtopo_netcdf_missing_units_assumes_meters(tmp_path):
     r"""A NetCDF dtopo file whose deformation variable has no units attribute
-    is rejected (units are never assumed on the NetCDF path)."""
+    is read as meters, with a warning (#782)."""
     xr = pytest.importorskip("xarray")
 
     base = _make_synthetic_dtopo()
@@ -373,8 +373,9 @@ def test_dtopo_netcdf_missing_units_raises(tmp_path):
                                  "lat": {"_FillValue": None},
                                  "lon": {"_FillValue": None}})
 
-    with pytest.raises(ValueError, match="no 'units'"):
-        dtopotools.DTopography(path=str(path), dtopo_type=4)
+    with pytest.warns(UserWarning, match="no 'units' attribute; assuming 'm'"):
+        dt = dtopotools.DTopography(path=str(path), dtopo_type=4)
+    np.testing.assert_allclose(dt.dZ, np.asarray(base.dZ, dtype=float))
 
 
 @pytest.mark.python
@@ -446,6 +447,42 @@ def test_dtopo_netcdf_time_reference_roundtrip(tmp_path):
     assert np.allclose(back.times, base.times)
     assert np.allclose(back.dZ, base.dZ)
     assert str(back.time_reference) == "2011-03-11 05:46:00"
+
+
+@pytest.mark.python
+@pytest.mark.netcdf
+def test_dtopo_netcdf_time_reference_marks_the_file(tmp_path):
+    r"""The writer records time_reference on the time variable as
+    geoclaw_time_reference, so a file whose first frame is not at t = 0
+    keeps its times when read back, and when GeoClaw runs it (the default for
+    other datetime axes is t = 0 at the first time; roadmap §2.8)."""
+    netCDF4 = pytest.importorskip("netCDF4")
+    base = _make_synthetic_dtopo()
+    base.times = [30.0, 60.0]
+    base.time_reference = "2011-03-11T05:46:00"
+    path = tmp_path / "late_start.nc"
+    base.write(path, dtopo_type=4)
+    with netCDF4.Dataset(path) as nc:
+        assert nc["time"].getncattr("geoclaw_time_reference") \
+            == "2011-03-11T05:46:00"
+    back = dtopotools.DTopography(path, dtopo_type=4)
+    assert np.allclose(back.times, [30.0, 60.0])
+
+
+@pytest.mark.python
+@pytest.mark.netcdf
+def test_dtopo_netcdf_third_party_datetime_starts_at_zero(tmp_path):
+    r"""A datetime axis without the GeoClaw marker starts at t = 0, the same
+    default Fortran applies."""
+    netCDF4 = pytest.importorskip("netCDF4")
+    base = _make_synthetic_dtopo()
+    path = tmp_path / "third_party.nc"
+    base.write(path, dtopo_type=4)
+    with netCDF4.Dataset(path, "a") as nc:
+        nc["time"].units = "seconds since 2011-03-11T00:00:00"
+        nc["time"][:] = [20760.0, 20761.0]
+    back = dtopotools.DTopography(path, dtopo_type=4)
+    assert np.allclose(back.times, [0.0, 1.0])
 
 
 @pytest.mark.python
