@@ -90,12 +90,10 @@ Modified: `implicit_update_bouss_2Calls.f90`, `prepBuildSparseMatrixSGNcrs.f90`,
 - Builds **with or without `-fopenmp`** (serial fallback runs one thread).
 - Builds **with or without `HAVE_PETSC`** — `bouss_solver = 1` needs neither PETSc
   nor MPI. Run single-process with `OMP_NUM_THREADS` set.
-- PETSc-free `-O2` builds: `Makefile.nopetsc` in `examples/bouss/radial_flat`,
-  `crater_westport` and `tohoku_sgn_hawaii` (only `CLAW` and `OMP_NUM_THREADS`
-  needed): `make -f Makefile.nopetsc new; rm -f .data; make -f Makefile.nopetsc .data;
-  make -f Makefile.nopetsc output OUTDIR=_output_xxx`. crater's `setrun.py` selects
-  `bouss_solver = 3`; edit `bouss.data` to 1 after `make .data` (and `rm -f .data`
-  first, or `make .data` is a no-op).
+- PETSc-free `-O2` builds: `Makefile` in `examples/bouss/radial_flat`
+  now uses this by default, and in
+  `crater_westport` and `tohoku_sgn_hawaii` examples on branch geoclaw_v5.15_gmres
+ (only `CLAW` and `OMP_NUM_THREADS` needed).
 - Unit tests (not in the Makefile — compile by hand):
   ```
   gfortran -O2 -fopenmp bouss_tridiag_module.f90 bouss_gmres_module.f90 test_gmres.f90 -o t && ./t
@@ -186,7 +184,7 @@ of the measured change tracks the solver-independent timers (Stepgrid was 2% / 9
 while the laptop was also in use). **Always compare a solver-independent timer
 before attributing a gain.** What remains of `line-decomp` is the threaded
 structure comparison + value refresh (~1 ms per solve on tohoku) plus the rebuilds,
-whose walk is still serial. Outputs: `_output_O2_cache` in each example directory.
+whose walk is still serial. 
 
 ## Nonzero initial guess (Nov 2026)
 
