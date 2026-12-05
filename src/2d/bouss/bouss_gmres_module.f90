@@ -160,7 +160,7 @@ contains
     end subroutine apply_pc
 
     ! -----------------------------------------------------------------
-    ! Right-preconditioned restarted GMRES(m), zero initial guess.
+    ! Right-preconditioned restarted GMRES(m).
     !   A given as compressed CSR (rowPtr,cols,vals); the preconditioner is
     !   block Gauss-Seidel using the line decompositions D0 (u), D1 (v)
     !   (set precondition=.false. for unpreconditioned GMRES).

@@ -33,7 +33,7 @@ To use this version, compile and run with Makefile_petsc, e.g.
 
 Set 
     rundata.bouss_data.bouss_solver = 3 
-in setrun.py to use this version.
+in setrun.py to use the PETSc version.
 
 For more details see the documentation
   https://www.clawpack.org/bouss2d.html
@@ -43,6 +43,11 @@ Run
   make check
 in this directory to check if things seem ok for running this code.
 
+Note that you may have to do `make new` when you switch to using the
+PETSc version, and `make new` again if you want to switch back to the
+non-PETSc version (or to any other non-PETSc GeoClaw code), since Fortran
+will make different compiled `.o` files for some `.f` files in the library
+depending on whether it is being compiled with PETSc or not.
 
 Notes on the problem setup:
 ---------------------------

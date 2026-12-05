@@ -24,10 +24,27 @@ To use the new version: Modify setrun.py to set
 In this case a standard GeoClaw Makefile can be used to compile.
 
 The example in the radial_flat subdirectory has this modification to
-setrun.py and ths standard Makefile
+setrun.py and this standard Makefile
+
+For the new default option in radial_flat,
+running 'make check' should produce something like:
+
+===================
+CLAW = /Users/rjl/git/clawpack
+OMP_NUM_THREADS = 6
+RUNEXE =
+EXE = /Users/rjl/git/clawpack/geoclaw/examples/bouss/radial_flat/xgeoclaw
+FC = gfortran
+FFLAGS = -O2 -fopenmp
+LFLAGS = -O2 -fopenmp
+OUTDIR = _output
+PLOTDIR = _plots
+===================
 
 
+----------------------------------------
 To use the original PETSc / MPI version: 
+----------------------------------------
 
 Set:
     rundata.bouss_data.bouss_solver = 3 
@@ -39,7 +56,7 @@ to compile and run.  (This uses setrun_petsc.py to set the solver.)
 
 When you want to switch back to the non-PETSc version it might be best to do:
     make new
-to make sure everything is compiled with PETSc.
+to make sure everything is compiled without PETSc.
 
 Running these codes requires PETSc  Version 3.23 (or later) in order to use
 OpenMP along with MPI.  Some flags have to be set as environment variables
@@ -64,7 +81,7 @@ point to the sample petscMPIoptions file included in this directory.
 
 The example Makefile in
     $CLAW/geoclaw/examples/bouss/radial_flat/Makefile_petsc
-contains an option so that you can do 
+contains an enhanced option so that you can do 
     $ make check
 at the command line to see how various options are set and to check that
 they look correct (or help debug if the code does not run).
@@ -72,25 +89,8 @@ This is an enhancement of the 'make check' option added to the common
 Makefile for all Clawpack applications in v5.12.0, and should produce
 something like what is shown below...
 
-For the new default option in radial_flat:
-
-'make check' produces:
-
-===================
-CLAW = /Users/rjl/git/clawpack
-OMP_NUM_THREADS = 6
-RUNEXE =
-EXE = /Users/rjl/git/clawpack/geoclaw/examples/bouss/radial_flat/xgeoclaw
-FC = gfortran
-FFLAGS = -O2 -fopenmp
-LFLAGS = -O2 -fopenmp
-OUTDIR = _output
-PLOTDIR = _plots
-===================
-
-For the version that uses PETSc:
-
-'make check -f Makefile_petsc' produces:
+For the version that uses PETSc,
+running 'make check -f Makefile_petsc' produces something like this:
 
 ===================
 CLAW = /Users/rjl/git/clawpack
