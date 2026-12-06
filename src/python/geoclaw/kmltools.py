@@ -940,26 +940,34 @@ def kml_timespan(t1,t2,event_time=None,tz=None,tscale=1):
     return timestrbegin,timestrend
 
 
-def topo2kml(topofile, color='00FF00', id=''):
+def topo2kml(topofile, topo_type=None, color='00FF00', id=''):
     """
     Create a kml file putting a box around the region covered by a topofile.
     Color is green by default.
 
-    If *extent* is now determined by calling
-    `topofile.read_header(apply_settings=True`)
+    *topofile* is a :class:`topotools.TopoFile`, or a path, in which case
+    *topo_type* gives its type as in v5.14 (``topo2kml(path, topo_type)``).
+
+    The extent is determined by calling
+    ``topofile.read_header(apply_settings=True)``
     so that it is the extent that will actually be used in the Fortran code
-    after cropping, coarsening, etc.
+    after shifting, cropping, coarsening, etc.
     """
 
     import os
     from clawpack.geoclaw import topotools
 
+    if not isinstance(topofile, topotools.TopoFile):
+        topofile = topotools.TopoFile(str(topofile), topo_type)
+
     topo_file_name = topofile.path
     topo = topofile.read_header(apply_settings=True, verbose=True)
 
     if topo is None:
-        # presumably topofile does not intersect specified crop_extent
-        return  # without making any kml box
+        warnings.warn(
+            f"crop_extent {list(topofile.crop_extent)} does not overlap "
+            f"{topo_file_name}; no kml box made for it.")
+        return
     
     xy = topo.extent
     dx = topo.delta[0]
@@ -972,7 +980,6 @@ def topo2kml(topofile, color='00FF00', id=''):
     dy_deg,dy_min,dy_sec = deg2dms(dy)
     dy_meters = dy*111e3
     dy_min = dy_min + 60*dy_deg  # in case dy >= 1 degree
-    print(f'dy = {dy}, dy_sec = {dy_sec}')
     description += f'dy = {dy_min:.0f} min, {dy_sec:.3f} sec\n' \
                 + f'dy = {dy_meters:.2f} meters\n'
 
@@ -989,22 +996,37 @@ def topo2kml(topofile, color='00FF00', id=''):
     file_name = '%s.kml' % name
     box2kml(xy, file_name, name, color, 2, description)
 
-def dtopo2kml(dtopo_file_name, dtopo_type, color='8888FF'):
+def dtopo2kml(dtopofile, dtopo_type=None, color='8888FF'):
     """
     Create a kml file putting a box around the region covered by a dtopofile.
     Color is pink by default.
+
+    *dtopofile* is a :class:`dtopotools.DTopoFile`, whose ``x_shift`` and
+    ``y_shift`` move the box, or a path, in which case *dtopo_type* gives
+    its type as in v5.14 (``dtopo2kml(path, dtopo_type)``).
     """
 
     import os
     from clawpack.geoclaw import dtopotools
-    dtopo = dtopotools.DTopography()
 
-    # only need header:
-    dtopo.path = dtopo_file_name
-    dtopo.dtopo_type = dtopo_type
-    dtopo.read_header()
-    
-    xy = dtopo.extent
+    if not isinstance(dtopofile, dtopotools.DTopoFile):
+        dtopofile = dtopotools.DTopoFile(str(dtopofile), dtopo_type)
+    dtopo_file_name = dtopofile.path
+
+    dtopo = dtopotools.DTopography()
+    if dtopofile.dtopo_type is not None and abs(dtopofile.dtopo_type) == 1:
+        # Type 1 has no header, so read the file as v5.14 did:
+        dtopo.read(dtopo_file_name, dtopofile.dtopo_type)
+        x1, x2, y1, y2 = (dtopo.x.min(), dtopo.x.max(),
+                          dtopo.y.min(), dtopo.y.max())
+    else:
+        # only need header:
+        dtopo.read_header(dtopo_file_name, dtopofile.dtopo_type)
+        x1, x2, y1, y2 = dtopo.extent
+
+    xs = float(dtopofile.x_shift)
+    ys = float(dtopofile.y_shift)
+    xy = [x1 + xs, x2 + xs, y1 + ys, y2 + ys]
     name = os.path.splitext(os.path.split(dtopo_file_name)[-1])[0]
     file_name = '%s.kml' % name
     box2kml(xy, file_name, name, color)
@@ -1121,38 +1143,6 @@ def fgout2kml(rundata=None,fname='fgout_grids.kml',verbose=True,combined=False):
         box2kml(xy, kml_file, fname_root, color='8888FF')
 
 
-def _topo_region_used(topofile):
-    """The [x1, x2, y1, y2] of *topo* that GeoClaw uses, in domain coordinates.
-
-    That is the crop_extent when one is set; TopographyData.write has already
-    checked it lies within the file (#760).  For a topo_entries() descriptor
-    entry it is the descriptor's crop_bounds moved by its lon_wrap_offset.
-    Otherwise it is the file's extent moved by x_shift/y_shift, or None when
-    there is no shift, so topo2kml reads the file's own extent.
-    """
-    if getattr(topofile, 'crop_extent', None) is not None:
-        #return list(topo.crop_extent)
-        # get extent that will actually be used in Fortran:
-        topo = topofile.read_header(apply_settings=True, verbose=True)
-        return list(topo.extent)
-
-    meta = getattr(topo, '_netcdf_meta', None)
-    if meta is not None and getattr(meta, 'crop_bounds', None) is not None:
-        x1, x2, y1, y2 = meta.crop_bounds
-        offset = float(getattr(meta, 'lon_wrap_offset', 0.0) or 0.0)
-        return [x1 + offset, x2 + offset, y1, y2]
-
-    x_shift = float(getattr(topo, 'x_shift', 0.0) or 0.0)
-    y_shift = float(getattr(topo, 'y_shift', 0.0) or 0.0)
-    if x_shift == 0.0 and y_shift == 0.0:
-        return None
-    from clawpack.geoclaw import topotools
-    t = topotools.Topography(topo.path, topo_type=topo.topo_type)
-    t.read_header()
-    x1, x2, y1, y2 = t.extent
-    return [x1 + x_shift, x2 + x_shift, y1 + y_shift, y2 + y_shift]
-
-
 def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
     """
     Produce kml files for the computational domain, all gauges and regions
@@ -1201,11 +1191,9 @@ def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
         id = f'_{idn}'  # to make unique identifier for new-style topofiles
         topo_file_name = topofile.path
         topo_type = topofile.topo_type
-        #extent = _topo_region_used(topofile)
 
         if os.path.isfile(topo_file_name):
             try:
-                #topo2kml(topo_file_name, topo_type, extent=extent, id=id)
                 topo2kml(topofile, id=id)
             except:
                 print('*** problem reading topofile, proper topo_type?')
@@ -1221,7 +1209,7 @@ def make_input_data_kmls(rundata=None, combined=False, dtopo_contours=False):
         dtopo_type = dtopofile.dtopo_type
         if os.path.isfile(dtopo_file_name):
             try:
-                dtopo2kml(dtopo_file_name, dtopo_type)
+                dtopo2kml(dtopofile)
             except:
                 print('*** problem reading dtopofile, proper dtopo_type?')
                 print('    ', dtopo_file_name)

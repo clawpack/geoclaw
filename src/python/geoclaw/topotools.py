@@ -2449,10 +2449,13 @@ class TopoFile(coordinate_tools.InputRecipe):
 
         If ``apply_settings==True``, instead set them as the would be set
         if the file is read with the current settings of ``self``
-        (e.g. apply ``crop_extent``, ``coarsen``, etc.)
-        
-        The data array is not read unless the ``Z`` attribute is later
-        used for the ``Topography`` object returned (lazy evaluation).
+        (``x_shift``, ``y_shift``, ``crop_extent``, ``coarsen``, ``buffer``,
+        ``align``), in domain coordinates.  Returns ``None`` if
+        ``crop_extent`` does not overlap the file.
+
+        The data array is not read.  Use :meth:`read` for ``Z``: accessing
+        ``Z`` on the object returned here reads the whole file as stored,
+        without these settings, and resets ``x`` and ``y`` to match it.
         """
 
         import numpy as np
@@ -2467,6 +2470,14 @@ class TopoFile(coordinate_tools.InputRecipe):
         if not apply_settings:
             # default behavior: topo.x and topo.y will be exactly as in file
             return topo
+
+        # read() shifts x and y before cropping, and crop_extent is in the
+        # shifted (domain) coordinates, so shift first here too.
+        if self.x_shift != 0.0:
+            topo._x = topo._x + float(self.x_shift)
+        if self.y_shift != 0.0:
+            topo._y = topo._y + float(self.y_shift)
+        topo._extent = None
 
         # new option: if apply_settings=True, set up topo.x, topo.y
         # as they would be set if read() is applied.
@@ -2494,8 +2505,7 @@ class TopoFile(coordinate_tools.InputRecipe):
 
         if ijlimits is None:
             # no intersection after coarsening / cropping:
-            buffered_intersection = None
-            margin = None
+            return None
         else:
             coarsen = self.coarsen
             ilower, iupper, jlower, jupper = ijlimits  # unpack if not None
