@@ -80,6 +80,11 @@ The two classes have the same fields (the type field is named as on
   coordinates, the same points Fortran loads. `TopoFile.read_header()`
   returns the file's own header (file coordinates). `DTopoFile.read()` and
   `DTopoFile.read_header()` do the same with `DTopography`.
+  `TopoFile.read_header(apply_settings=True)` (added in #790) returns the
+  `x`/`y`/`extent`/`delta` that `read()` would give, without reading `Z`, or
+  `None` when the crop misses the file. `kmltools.topo2kml` draws its box
+  from it. `tests/test_kml_topo_header.py` checks it against `read()` for
+  types 2/3/4 with crops, coarsen/buffer/align and shifts.
 - Private, not user-facing: the netCDF metadata that `topo_entries()` attaches
   today through `Topography._netcdf_meta` and `[type, path, TopoMetadata]`
   entries moves to a private `TopoFile` field.
@@ -192,5 +197,9 @@ tree before it (`5fc5e7cc`):
 - [ ] User docs: the `topochanges` doc branch (rjleveque/doc#5) still shows
       the attribute form in `setrun_geoclaw.rst`, `topotools_module.rst` and
       `topodata_format.rst`
-- [ ] clawpack/geoclaw#764 (kmltools) reads `crop_extent`/shifts from
-      `Topography` entries; it needs rebasing onto `TopoFile`
+- [x] kmltools on `TopoFile`: #764 was superseded by #790 (merged
+      2026-12-05). The follow-up on branch `kml-topo-header-fixes` makes
+      `read_header(apply_settings=True)` apply `x_shift`/`y_shift`, restores
+      the v5.14 `topo2kml(path, topo_type)` and `dtopo2kml(path, dtopo_type)`
+      calls (fgmax `point_style=4`, dtopo type 1), and shifts dtopo boxes by
+      `DTopoFile.x_shift`/`y_shift`
