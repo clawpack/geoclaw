@@ -4,6 +4,15 @@ Create topo and dtopo netCDF files needed for this example:
     dtopo_usgs100227.nc              create using Okada model 
 
 Makes .nc versions (netCDF), only works in versions >= 5.15.0
+
+Note that 2 arcmin data is created from 30 arcsec etopo 2022 data by
+coarsening in this file, assuming the download direct from the NOAA TREDDS
+server works.  Since that server is sometimes unreliable, if that fails a
+backup is used, downloading a copy previously created from the geoclaw server.
+
+In setrun.py, additional coarsening by a factor of 5 is specified, so that
+the resolution used in the run agrees with that of the original ../chile2010
+example.
 """
 
 import os
