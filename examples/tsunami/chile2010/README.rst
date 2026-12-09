@@ -35,7 +35,20 @@ A single gauge captures the sea surface elevation at the location of
 `DART buoy 32412
 <http://www.ndbc.noaa.gov/station_page.php?station=32412>`_.
 
+**Running the code and plotting the results**
+
+After `make topo`, run the code and make the standard plots with::
+
+    make .plots
+
+This runs the code (via `make .output`) if needed and then creates
+`_plots/_PlotIndex.html`, which can be opened in a web browser.
+The plots are specified in `setplot.py`.
+
 `setplot_speeds.py` is a version of setplot that also plots velocities.
+To use it::
+
+    make plots SETPLOT_FILE=setplot_speeds.py
 
 
 **Creating kml files to view on Google Earth**

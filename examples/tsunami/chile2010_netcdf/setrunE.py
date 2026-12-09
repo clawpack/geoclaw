@@ -394,6 +394,7 @@ def setrun(claw_pkg='geoclaw'):
     topofile.crop_extent = domain_extent  # computational domain
     topofile.buffer = 1  # buffer to make sure domain is covered
     topofile.coarsen = 5 # coarsen from 2 arcmin to 10 arcmin
+    topofile.x_shift = 360.  # file is in longitude W, domain in longitude E
     topo_data.topofiles.append(topofile)
 
 
