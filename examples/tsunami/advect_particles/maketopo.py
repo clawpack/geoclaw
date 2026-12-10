@@ -63,7 +63,8 @@ def topo(x,y):
 
 def qinit(x,y):
     """
-    Uniform X flow
+    Uniform X flow: setrun.py uses qinit_type = 2, so this perturbs hu.
+    With h = 10 (sea level 0, flat topo at -10), u = 13/10 = 1.3.
     """
     return 13*np.ones(np.shape(x))
 

@@ -461,7 +461,7 @@ contains
             endif
             ! Minimum increment
             ! TODO Maybe always allow last time output recording?
-            record_this_step = .true.      
+            record_this_step = .true.
             if (tgrid - gauges(i)%last_time < gauges(i)%min_time_increment) then
                 if (gauges(i)%gtype == 2) then      ! Update Lagrangian gauge positions every timestep
                     record_this_step = .false.      ! and write only once per min_time_increment
@@ -665,11 +665,13 @@ contains
                     yg = gauges(i)%y + dt*vg / (earth_radius*deg2rad)
                 endif
 
-                ! Update location and store new xg,yg in place of hu,hv
+                ! Record the location at time tgrid, the time stamp of this
+                ! record, in place of hu,hv (h, eta, ... are also at tgrid),
+                ! then move the gauge to its location at tgrid + dt.
+                var(2) = gauges(i)%x
+                var(3) = gauges(i)%y
                 gauges(i)%x = xg
                 gauges(i)%y = yg
-                var(2) = xg
-                var(3) = yg
             endif
 
             ! save info for this time
