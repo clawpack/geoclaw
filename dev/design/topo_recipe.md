@@ -87,8 +87,10 @@ The two classes have the same fields (the type field is named as on
   types 2/3/4 with crops, coarsen/buffer/align and shifts. Accessing `Z` on
   either `TopoFile.read_header()` result raises `RuntimeError` pointing to
   `TopoFile.read()` (agreed with Randy 2026-12-11; before, it silently read
-  the whole file without the settings). `Topography.read_header()` keeps its
-  lazy `Z`.
+  the whole file without the settings). `X` and `Y` raise too, pointing to
+  `x`/`y` (Randy, #803): they read nothing more, but are 2-D arrays the size
+  of `Z`, tens of GB for global GEBCO. `Topography.read_header()` keeps its
+  lazy `X`/`Y`/`Z` (v5.14 API).
 - Private, not user-facing: the netCDF metadata that `topo_entries()` attaches
   today through `Topography._netcdf_meta` and `[type, path, TopoMetadata]`
   entries moves to a private `TopoFile` field.
