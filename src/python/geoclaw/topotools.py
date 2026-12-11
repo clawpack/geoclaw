@@ -627,6 +627,8 @@ class Topography(object):
     def X(self):
         r"""Two dimensional coordinate array in x direction."""
         if self._X is None:
+            if self._header_only:
+                self._refuse_header_only('X')
             self.generate_2d_coordinates(mask=False)
         return self._X
     @X.setter
@@ -656,6 +658,8 @@ class Topography(object):
     def Y(self):
         r"""Two dimensional coordinate array in y direction."""
         if self._Y is None:
+            if self._header_only:
+                self._refuse_header_only('Y')
             self.generate_2d_coordinates(mask=False)
         return self._Y
     @Y.setter
@@ -768,6 +772,11 @@ class Topography(object):
         self._extent = None
         self._delta = None
 
+        # Set by TopoFile.read_header(): the object describes the grid only,
+        # and X, Y and Z raise (see _refuse_header_only): Z must come from
+        # TopoFile.read(), and X/Y could be far too large to build.
+        self._header_only = False
+
         self.coordinate_transform = lambda x,y: (x,y)
 
         # The preprocessing settings (crop_extent, coarsen, buffer, align,
@@ -833,11 +842,31 @@ class Topography(object):
             assert numpy.allclose(self.Y, Y), '*** Y set incorrectly?'
 
 
+    def _refuse_header_only(self, name):
+        r"""Raise for *name* (``'X'``, ``'Y'`` or ``'Z'``) on a
+        :meth:`TopoFile.read_header` result, which holds only the grid."""
+        if name == 'Z':
+            advice = ("Use topofile.read() to read Z with the TopoFile's "
+                      "settings (crop_extent, coarsen, buffer, align, "
+                      "x_shift, ...); set or change them on the TopoFile "
+                      "before calling read().")
+        else:
+            advice = ("Use x and y instead, e.g. (len(topo.y), len(topo.x)) "
+                      "for the grid shape; X and Y would be full 2-D arrays "
+                      "the size of Z.  Call numpy.meshgrid(topo.x, topo.y) "
+                      "if you need them, or use topofile.read().")
+        raise RuntimeError(
+            f"{name} is not available: TopoFile.read_header() reads only "
+            f"the grid (x, y, extent, delta).  {advice}")
+
     def generate_2d_topo(self, mask=False):
         r"""Generate a 2d array of the topo."""
 
         # Check to see if we need to generate these
         if self._Z is None:
+
+            if self._header_only:
+                self._refuse_header_only('Z')
 
             if self.unstructured:
                 # Really no way to do this here with performing interpolation via
@@ -2453,9 +2482,12 @@ class TopoFile(coordinate_tools.InputRecipe):
         ``align``), in domain coordinates.  Returns ``None`` if
         ``crop_extent`` does not overlap the file.
 
-        The data array is not read.  Use :meth:`read` for ``Z``: accessing
-        ``Z`` on the object returned here reads the whole file as stored,
-        without these settings, and resets ``x`` and ``y`` to match it.
+        The data array is not read, and accessing ``Z``, ``X`` or ``Y`` on
+        the object returned here raises ``RuntimeError``: use ``x`` and
+        ``y`` (``X`` and ``Y`` would be 2-D arrays the size of ``Z``, which
+        for a large file such as global GEBCO is tens of GB).  Use
+        :meth:`read` for ``Z``, after setting any of the settings above on
+        this ``TopoFile``.
         """
 
         import numpy as np
@@ -2467,6 +2499,7 @@ class TopoFile(coordinate_tools.InputRecipe):
         topo.topo_type = (self.topo_type if self.topo_type is not None
                           else determine_topo_type(self.path))
         topo.read_header()
+        topo._header_only = True
         if not apply_settings:
             # default behavior: topo.x and topo.y will be exactly as in file
             return topo

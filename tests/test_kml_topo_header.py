@@ -103,6 +103,57 @@ def test_read_header_default_is_still_the_file(tmp_path, topo_type):
                                atol=1e-9)
 
 
+@pytest.mark.parametrize("apply_settings", [False, True])
+@pytest.mark.parametrize("topo_type", [2, 3, 4])
+def test_read_header_Z_raises(tmp_path, topo_type, apply_settings):
+    """The header object has the grid but no Z; Z comes from TopoFile.read()."""
+    path = _write_topo(tmp_path, topo_type)
+    entry = topotools.TopoFile(str(path), topo_type,
+                               crop_extent=[265.0, 270.0, 23.0, 26.0],
+                               coarsen=2, **SHIFT)
+    h = entry.read_header(apply_settings=apply_settings)
+    x, y = h.x.copy(), h.y.copy()           # the grid is still there
+    with pytest.raises(RuntimeError, match=r"topofile\.read\(\)"):
+        h.Z
+    # Accessing Z did not read the file or change the grid.
+    assert h._Z is None
+    np.testing.assert_array_equal(h.x, x)
+    np.testing.assert_array_equal(h.y, y)
+    t = entry.read()
+    assert t.Z.shape == (len(t.y), len(t.x))
+
+
+@pytest.mark.parametrize("name", ["X", "Y"])
+@pytest.mark.parametrize("apply_settings", [False, True])
+@pytest.mark.parametrize("topo_type", [2, 3, 4])
+def test_read_header_XY_raise(tmp_path, topo_type, apply_settings, name):
+    """X and Y would be 2-D arrays the size of Z (tens of GB for global
+    GEBCO), so the header object refuses them and points to x and y."""
+    path = _write_topo(tmp_path, topo_type)
+    entry = topotools.TopoFile(str(path), topo_type,
+                               crop_extent=[265.0, 270.0, 23.0, 26.0],
+                               coarsen=2, **SHIFT)
+    h = entry.read_header(apply_settings=apply_settings)
+    with pytest.raises(RuntimeError, match=r"len\(topo\.y\), len\(topo\.x\)"):
+        getattr(h, name)
+    assert h._X is None and h._Y is None
+    # The documented replacement, and read() still gives X and Y.
+    t = entry.read()
+    assert t.X.shape == (len(t.y), len(t.x))
+    if apply_settings:
+        assert (len(h.y), len(h.x)) == t.X.shape
+
+
+@pytest.mark.parametrize("topo_type", [2, 3, 4])
+def test_topography_read_header_Z_still_reads_the_file(tmp_path, topo_type):
+    """Topography.read_header() (v5.14 API) keeps its lazy X, Y and Z."""
+    path = _write_topo(tmp_path, topo_type)
+    t = topotools.Topography(str(path), topo_type)
+    t.read_header()
+    assert t.X.shape == (len(t.y), len(t.x))
+    assert t.Z.shape == (len(t.y), len(t.x))
+
+
 # --------------------------------------------------------------------------
 # kmltools: boxes come from the settings, and the v5.14 calls still work
 # --------------------------------------------------------------------------
