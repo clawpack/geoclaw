@@ -124,7 +124,7 @@ def test_lagrangian_gauge_path(runs, gaugeno):
     "A Lagrangian gauge that leaves a fine patch during a coarse step is "
     "next advanced at the end of that coarse step, so it misses the rest of "
     "the step: the path lags by u*(remaining time), here 0.02 (level 3 to 2) "
-    "and 0.17 (level 2 to 1).  Pre-existing; needs an AMR time-sync decision."))
+    "and 0.17 (level 2 to 1).  Pre-existing; see clawpack/geoclaw#800."))
 @pytest.mark.parametrize("gaugeno", CHANGES_LEVEL)
 def test_lagrangian_gauge_path_across_levels(runs, gaugeno):
     every_step_path, _ = runs
