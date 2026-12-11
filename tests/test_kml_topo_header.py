@@ -103,6 +103,33 @@ def test_read_header_default_is_still_the_file(tmp_path, topo_type):
                                atol=1e-9)
 
 
+@pytest.mark.parametrize("apply_settings", [False, True])
+@pytest.mark.parametrize("topo_type", [2, 3, 4])
+def test_read_header_Z_raises(tmp_path, topo_type, apply_settings):
+    """The header object has the grid but no Z; Z comes from TopoFile.read()."""
+    path = _write_topo(tmp_path, topo_type)
+    entry = topotools.TopoFile(str(path), topo_type,
+                               crop_extent=[265.0, 270.0, 23.0, 26.0],
+                               coarsen=2, **SHIFT)
+    h = entry.read_header(apply_settings=apply_settings)
+    assert h.X.shape == (len(h.y), len(h.x))   # the grid is still there
+    with pytest.raises(RuntimeError, match=r"topofile\.read\(\)"):
+        h.Z
+    # Accessing Z did not read the file or change the grid.
+    assert h._Z is None
+    assert h.X.shape == (len(h.y), len(h.x))
+    assert entry.read().Z.shape == (len(entry.read().y), len(entry.read().x))
+
+
+@pytest.mark.parametrize("topo_type", [2, 3, 4])
+def test_topography_read_header_Z_still_reads_the_file(tmp_path, topo_type):
+    """Topography.read_header() (v5.14 API) keeps its lazy Z."""
+    path = _write_topo(tmp_path, topo_type)
+    t = topotools.Topography(str(path), topo_type)
+    t.read_header()
+    assert t.Z.shape == (len(t.y), len(t.x))
+
+
 # --------------------------------------------------------------------------
 # kmltools: boxes come from the settings, and the v5.14 calls still work
 # --------------------------------------------------------------------------
