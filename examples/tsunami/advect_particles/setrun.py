@@ -369,7 +369,9 @@ def setgeo(rundata):
     # == Algorithm and Initial Conditions ==
     geo_data.sea_level = 0.0
     geo_data.dry_tolerance = 1.e-3
-    geo_data.friction_forcing = True
+    # No friction: the flow stays exactly uniform (u = 1.3), so Lagrangian
+    # gauges have the exact path x(t) = x0 + u*t (see test_advect_particles.py)
+    geo_data.friction_forcing = False
     geo_data.manning_coefficient = 0.025
     geo_data.friction_depth = 20.0
 
@@ -383,7 +385,7 @@ def setgeo(rundata):
     # for topography, append lines of the form
     #    [topotype, fname]
     topo_data.topofiles.append([3, 'flat.tt3'])
-    #hello
+
     # == setdtopo.data values ==
     dtopo_data = rundata.dtopo_data
     # for moving topography, append lines of the form :   (<= 1 allowed for now!)
