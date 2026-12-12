@@ -912,8 +912,9 @@ class Topography(object):
         # Check to see if we need to generate these
         if self._X is None and self._Y is None:
 
-            # RJL: Added this to generate from _x and _y if available.
-            # Correct?
+            if self._header_only:
+                self._refuse_header_only('X')
+
             if (self._x is not None) and (self._y is not None):
                 self._X,self._Y = numpy.meshgrid(self._x, self._y)
 
