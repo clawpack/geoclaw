@@ -38,9 +38,22 @@ Note that computational results do not agree exactly with those of
 ../chile2010, since the newer etopo 2022 data differs from the older etopo
 data used in that directory.
 
+Shifting from Longitude W to E
+------------------------------
+
+The file `setrunE.py` illustrates how to use the `x_shift` attribute of
+`topotools.TopoFile` and `dtopotools.DTopoFile` to shift the coordinates of
+all the input files by 360 degrees.  Note that the gauge locations and
+flagregion specifications must also be shifted by 360 in order to produce
+comparable solutions.
+
+To run this version:
+
+    make data SETRUN_FILE=setrunE.py
+    make output
 
 Version
 -------
 
-- v5.15.0 release 12/26
+- new for v5.15.0 release, December, 2026
 
