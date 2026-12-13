@@ -961,7 +961,7 @@ def topo2kml(topofile, topo_type=None, color='00FF00', id=''):
         topofile = topotools.TopoFile(str(topofile), topo_type)
 
     topo_file_name = topofile.path
-    topo = topofile.read_header(apply_settings=True, verbose=True)
+    topo = topofile.read_header(apply_settings=True, verbose=False)
 
     if topo is None:
         warnings.warn(
