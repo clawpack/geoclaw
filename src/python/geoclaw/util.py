@@ -16,16 +16,19 @@ Module provides provides utility functions.
  - bearing - Compute the bearing from on location to another
  - gctransect - Compute a set of points on the great circle between two points
  - fetch_noaa_tide_data - Fetches water levels and tide predictions
+ - fetch_usgs_gauge_data - Fetches water levels at a USGS gauge
 """
 
+import datetime
 import io
+import json
 import os
 import os.path
 import warnings
 
 import numpy
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 # ==============================================================================
 #  Constants
@@ -41,6 +44,10 @@ NOAA_WATER_LEVEL_PRODUCTS = {
                     'F, R, L, Quality', None),
     'hourly_height': ('Date Time, Water Level, Sigma, I, L', 'h'),
 }
+
+# USGS Water Data OGC API; {version} is filled in from fetch_usgs_gauge_data's
+# api_version argument
+USGS_API_URL = 'https://api.waterdata.usgs.gov/ogcapi/{version}'
 
 # ==============================================================================
 #  Functions for calculating Distances
@@ -600,3 +607,237 @@ def fetch_noaa_tide_data(station, begin_date, end_date, time_zone='GMT',
             raise ValueError('Received data for different times')
 
     return date_time, water_level, prediction
+
+
+def fetch_usgs_gauge_data(station, begin_date, end_date, parameter='62620',
+                          datum='NAVD88', api_key=None, api_version='v0',
+                          cache_dir=None, verbose=True, timeout=30):
+    """Fetch water levels at a USGS monitoring location.
+
+    Values come from the ``continuous`` (instantaneous values) collection of
+    the USGS Water Data OGC API, documented at
+
+        https://api.waterdata.usgs.gov/
+
+    and are returned in metres.  A list of parameter codes is at
+
+        https://help.waterdata.usgs.gov/parameter_cd?group_cd=PHY
+
+    **Vertical datum.**  USGS parameters are not all measured against the same
+    reference.  Elevation parameters name their datum (e.g. ``62620``, estuary
+    or ocean water surface above NAVD 1988), but gage height (``00065``) is
+    measured above the gage's own local datum, which can be metres away from
+    NAVD88.  The datum of the series is looked up from the parameter code and,
+    if it is not *datum*, a ``UserWarning`` says so, giving the altitude of the
+    gage from the site record when there is one.  Values are never shifted; any datum
+    conversion is left to the caller.
+
+    By default, retrieved data is cached in the geoclaw scratch directory
+    located at:
+
+        $CLAW/geoclaw/scratch
+
+    :Required Arguments:
+      - station (string): USGS site number, e.g. '02092576' (a 'USGS-'
+        prefix is accepted)
+      - begin_date (datetime): start of date/time range of retrieval; naive
+        datetimes are taken as UTC
+      - end_date (datetime): end of date/time range of retrieval
+
+    :Optional Arguments:
+      - parameter (string): 5 digit USGS parameter code, default '62620'
+      - datum (string): vertical datum the caller expects the values in,
+        default 'NAVD88'; a series on any other datum triggers a warning
+      - api_key (string): USGS Water Data API key, sent as the 'X-Api-Key'
+        header; requests without one are subject to lower rate limits
+      - api_version (string): version of the API to use, default 'v0'
+      - cache_dir (string): alternative directory to use for caching data
+      - verbose (bool): whether to output informational messages
+      - timeout (float): seconds to wait on each request before giving up
+
+    Any failure to retrieve the data (network error, timeout, or an error
+    response) is reported and (None, None) is returned rather than raised.
+
+    :Returns:
+      - date_time (numpy.ndarray): times (UTC, datetime64[m]) of the values
+      - water_level (numpy.ndarray): water levels in metres
+    """
+    if cache_dir is None:
+        if 'CLAW' not in os.environ:
+            raise ValueError('CLAW environment variable not set')
+        cache_dir = os.path.join(os.environ['CLAW'], 'geoclaw', 'scratch')
+
+    station = str(station)
+    if station.upper().startswith('USGS-'):
+        station = station[len('USGS-'):]
+    location_id = 'USGS-{}'.format(station)
+    base_url = USGS_API_URL.format(version=api_version)
+
+    begin_utc = _to_naive_utc(begin_date)
+    end_utc = _to_naive_utc(end_date)
+
+    cache_date_fmt = '%Y%m%d%H%M'
+    cache_path = os.path.join(
+        os.path.abspath(cache_dir), 'usgs', api_version, parameter, station,
+        '{}_{}.json'.format(begin_utc.strftime(cache_date_fmt),
+                            end_utc.strftime(cache_date_fmt)))
+
+    def get_json(url, params=None):
+        if params is not None:
+            url = '{}?{}'.format(url, urlencode(params))
+        headers = {} if api_key is None else {'X-Api-Key': api_key}
+        with urlopen(Request(url, headers=headers), timeout=timeout) as response:
+            return json.loads(response.read().decode('utf-8'))
+
+    def get_properties(collection, item):
+        # metadata is only used to check the datum: a failure is not fatal
+        try:
+            url = '{}/collections/{}/items/{}'.format(base_url, collection, item)
+            return get_json(url, {'f': 'json'}).get('properties')
+        except Exception:
+            return None
+
+    def fetch():
+        url = '{}/collections/continuous/items'.format(base_url)
+        params = {
+            'monitoring_location_id': location_id,
+            'parameter_code': parameter,
+            'datetime': '{}Z/{}Z'.format(begin_utc.isoformat(),
+                                         end_utc.isoformat()),
+            'f': 'json',
+            'limit': 10000,
+        }
+        records = []
+        while url is not None:
+            page = get_json(url, params)
+            for feature in page.get('features', []):
+                properties = feature['properties']
+                records.append([properties['time'], properties['value'],
+                                properties.get('unit_of_measure'),
+                                properties.get('time_series_id')])
+            # later pages are named in full by the 'next' link
+            next_links = [link['href'] for link in page.get('links', [])
+                          if link.get('rel') == 'next']
+            url = next_links[0] if next_links else None
+            params = None
+        return {'parameter': get_properties('parameter-codes', parameter),
+                'site': get_properties('monitoring-locations', location_id),
+                'records': records}
+
+    try:
+        if os.path.exists(cache_path):
+            if verbose:
+                print('Using cached {} data for USGS station {}'.format(
+                    parameter, station))
+            with open(cache_path) as cache_file:
+                data = json.load(cache_file)
+        else:
+            if verbose:
+                print('Fetching {} data from USGS for station {}'.format(
+                    parameter, station))
+            data = fetch()
+            if not data['records']:
+                raise ValueError('no {} data for USGS station {} between {} '
+                                 'and {}'.format(parameter, station,
+                                                 begin_utc, end_utc))
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            with open(cache_path, 'w') as cache_file:
+                json.dump(data, cache_file)
+
+        date_time, water_level = _parse_usgs_records(data['records'], station,
+                                                     parameter)
+    except Exception as error:
+        print('*** Fetching USGS {} data for station {} failed, returning '
+              'None: {}'.format(parameter, station, error))
+        return None, None
+
+    _check_usgs_datum(station, parameter, datum, data['parameter'],
+                      data['site'])
+
+    return date_time, water_level
+
+
+# Unit conversions to metres for USGS water levels
+_USGS_UNITS_TO_METERS = {'ft': 0.3048, 'm': 1.0}
+
+
+def _to_naive_utc(time):
+    """Return *time* as a naive UTC datetime; naive input is taken as UTC."""
+    if time.tzinfo is not None:
+        time = time.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return time
+
+
+def _parse_usgs_records(records, station, parameter):
+    """Convert cached USGS records to (datetime64[m] UTC, metres) arrays."""
+    # a location can carry more than one series of a parameter (e.g. two
+    # sensors); keep the longest and say so rather than interleave them
+    series_ids = [record[3] for record in records]
+    if len(set(series_ids)) > 1:
+        keep = max(set(series_ids), key=series_ids.count)
+        warnings.warn('USGS station {} has {} time series of parameter {}; '
+                      'using the longest ({})'.format(
+                          station, len(set(series_ids)), parameter, keep),
+                      UserWarning, stacklevel=3)
+        records = [record for record in records if record[3] == keep]
+
+    times = []
+    values = []
+    for time, value, unit, _ in sorted(records, key=lambda r: r[0]):
+        if unit not in _USGS_UNITS_TO_METERS:
+            raise ValueError('unexpected unit {!r} for USGS parameter '
+                             '{}'.format(unit, parameter))
+        stamp = datetime.datetime.fromisoformat(time.replace('Z', '+00:00'))
+        times.append(numpy.datetime64(_to_naive_utc(stamp), 'm'))
+        values.append(numpy.nan if value in (None, '') else
+                      float(value) * _USGS_UNITS_TO_METERS[unit])
+    return numpy.array(times, dtype='datetime64[m]'), numpy.array(values)
+
+
+def _usgs_parameter_datum(parameter_properties):
+    """Return the vertical datum named by a USGS parameter code.
+
+    'NAVD88' or 'NGVD29' when the parameter names one, 'gage' for gage
+    height (measured above the gage's local datum), and None when the
+    parameter does not say.
+    """
+    if not parameter_properties:
+        return None
+    text = ' '.join(str(parameter_properties.get(key) or '') for key in
+                    ('parameter_name', 'parameter_description')).upper()
+    if 'NAVD88' in text or 'NAVD 1988' in text:
+        return 'NAVD88'
+    if 'NGVD29' in text or 'NGVD 1929' in text:
+        return 'NGVD29'
+    if 'GAGE HEIGHT' in text:
+        return 'gage'
+    return None
+
+
+def _check_usgs_datum(station, parameter, datum, parameter_properties,
+                      site_properties):
+    """Warn if a USGS series is not referenced to *datum*."""
+    series_datum = _usgs_parameter_datum(parameter_properties)
+    if series_datum is not None and series_datum.upper() == datum.upper():
+        return
+
+    if series_datum == 'gage':
+        site = site_properties or {}
+        if site.get('altitude') is not None and site.get('vertical_datum'):
+            gage = ('The site record gives the altitude of the gage as {} ft '
+                    '{} (normally its gage datum).'.format(
+                        site['altitude'], site['vertical_datum']))
+        else:
+            gage = 'The site record does not give the altitude of the gage.'
+        message = ('USGS station {} parameter {} is gage height, measured '
+                   'above the local gage datum, not {}. {} Values are returned '
+                   'unadjusted.'.format(station, parameter, datum, gage))
+    elif series_datum is None:
+        message = ('Could not determine the vertical datum of USGS station {} '
+                   'parameter {}; the values may not be relative to {}.'
+                   .format(station, parameter, datum))
+    else:
+        message = ('USGS station {} parameter {} is relative to {}, not {}. '
+                   'Values are returned unadjusted.'.format(
+                       station, parameter, series_datum, datum))
+    warnings.warn(message, UserWarning, stacklevel=3)
