@@ -1786,9 +1786,10 @@ class MetInspector(NetCDFInspector):
                         f"Variable '{var_name}' (role '{role}') in "
                         f"'{self.path}' has no 'units' attribute.  Units are "
                         f"required and never assumed: add a CF 'units' "
-                        f"attribute (e.g. '{contract}') to the file, or pass "
-                        f"assume_units=True if you are certain the data are "
-                        f"already in '{contract}'."
+                        f"attribute (e.g. '{contract}') to the file, or "
+                        f"state it with assume_units={{'{role}': "
+                        f"'{contract}'}} (Storm.met_assume_units in "
+                        f"setrun.py)."
                     )
 
             if _unit_matches_contract(cf_unit, contract):

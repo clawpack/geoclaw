@@ -1,7 +1,9 @@
 # GeoClaw units policy
 
 **Status:** stated and enforced as of PR B1; rule 1 relaxed for vertical topo
-and dtopo values by #782 (2026-12-03), before v5.15. The table below is
+and dtopo values by #782 (2026-12-03), before v5.15. Rule 2 reachable from
+setrun.py (`TopoFile`/`DTopoFile.assume_units`, `Storm.met_assume_units`) as
+of branch `assume-units-setrun` (2026-12-14). The table below is
 generated from `UNITS_POLICY` in `src/python/geoclaw/units.py` and verified
 against the real readers by `tests/test_units_policy.py`.
 
@@ -33,6 +35,13 @@ document cannot disagree with the registry.
 2. **Overriding is explicit.** `assume_units` (NetCDF) and `input_units`
    (subfault files) mean "treat the file as if it had declared this". They are
    the only way to supply units GeoClaw cannot read from the file.
+   From setrun.py they are `TopoFile.assume_units` and
+   `DTopoFile.assume_units` (a string, netCDF only) and
+   `Storm.met_assume_units` (a `{role: unit}` dict, netCDF only). These pass
+   the override to the inspector `make data` builds, and the resolved unit
+   reaches Fortran as the descriptor's `scale_factor`; nothing on the Fortran
+   side changes. For met, the user's unit wins over the format's documented
+   default (`format_units`) for the roles it names.
 3. **A recognized non-contract unit is converted, and the conversion is
    announced.** Reading a file in km is fine; doing it silently is not.
 4. **An unrecognized unit raises.** GeoClaw does not guess at unit strings it
@@ -100,12 +109,12 @@ Do not edit it by hand -- edit `UNITS_POLICY` instead.
 <!-- BEGIN GENERATED TABLE -->
 | Path | Contract | Declared in file | Override | Missing | Non-contract | Unrecognized | Magnitude | Conforms |
 |---|---|---|---|---|---|---|---|---|
-| `Topography.read (topo_type=4)` | m | yes | assume_units (str) | warn+assume | convert+warn | raise | yes | yes |
+| `Topography.read (topo_type=4)` | m | yes | assume_units (str); TopoFile.assume_units in setrun.py | warn+assume | convert+warn | raise | yes | yes |
 | `Topography.read (topo_type=1,2,3)` | m | no | assume_units (str) | assume+check | convert | raise | yes | yes |
-| `DTopoInspector (deformation)` | m | yes | assume_units (str) | warn+assume | convert+warn | raise | no | yes |
+| `DTopoInspector (deformation)` | m | yes | assume_units (str); DTopoFile.assume_units in setrun.py | warn+assume | convert+warn | raise | no | yes |
 | `DTopoInspector (time axis)` | s | yes | none | warn+assume | convert | raise | no | yes |
 | `DTopography.read (dtopo_type=1,2,3)` | m | no | assume_units (str) | format-default | convert | raise | no | yes |
-| `MetInspector (wind, pressure)` | m/s, Pa | yes | assume_units (dict; bool deprecated), format_units (dict) | raise | convert+warn | raise | yes | yes |
+| `MetInspector (wind, pressure)` | m/s, Pa | yes | assume_units (dict; bool deprecated), format_units (dict); Storm.met_assume_units (dict) in setrun.py | raise | convert+warn | raise | yes | yes |
 | `Fault.read (columnar subfault files)` | m, Pa | no | input_units (dict) | warn+assume | convert | raise | no | yes |
 | `CSVFault.read (units in column headings)` | m, Pa | yes | input_units (dict), overrides the heading | warn+assume | convert | raise | no | yes |
 <!-- END GENERATED TABLE -->

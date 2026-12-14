@@ -456,6 +456,14 @@ class InputRecipe(CheckedSettings):
     - ``x_shift``, ``y_shift``, ``z_shift`` -- added to the file's coordinates
       and values.
     - ``negate_z`` -- flip the sign of the values (applied before ``z_shift``).
+    - ``assume_units`` -- netCDF only (type 4): the vertical unit of a file
+      whose elevation/deformation variable has no ``units`` attribute, treated
+      as if the file declared it.  ``'m'`` states the default and silences the
+      missing-units warning; a recognized length unit such as ``'cm'`` or
+      ``'km'`` is converted.  A declared ``units`` attribute always wins.
+      ``None`` (the default) assumes meters with a warning.  Setting it on an
+      ASCII entry raises, since ASCII is always read as meters and Fortran
+      applies no conversion to it.  See ``dev/design/units_policy.md``.
 
     ``datum`` (e.g. ``'NAVD88'``) is informational: the vertical datum of the
     file's values.  It is not passed to ``read()`` and not written to the
@@ -472,9 +480,10 @@ class InputRecipe(CheckedSettings):
     _crop_splits_at_seam = True
 
     _settings = ('crop_extent', 'coarsen', 'buffer', 'align',
-                 'x_shift', 'y_shift', 'z_shift', 'negate_z')
+                 'x_shift', 'y_shift', 'z_shift', 'negate_z', 'assume_units')
     _defaults = dict(crop_extent=None, coarsen=1, buffer=0, align=None,
-                     x_shift=0.0, y_shift=0.0, z_shift=0.0, negate_z=False)
+                     x_shift=0.0, y_shift=0.0, z_shift=0.0, negate_z=False,
+                     assume_units=None)
 
     __slots__ = ('path', 'datum') + _settings
 
@@ -527,6 +536,43 @@ class InputRecipe(CheckedSettings):
     @staticmethod
     def _check_negate_z(value):
         return bool(value)
+
+    @staticmethod
+    def _check_assume_units(value):
+        if value is None:
+            return None
+        from clawpack.geoclaw import netcdf_utils as _ncutils
+        from clawpack.geoclaw.units import units as _units
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"assume_units must be a unit string such as 'm', got "
+                f"{value!r}")
+        # Refused here rather than at write time: only a vertical length can
+        # stand in for a missing elevation/deformation unit ('lat-long' is a
+        # horizontal length in the units table, not a vertical one).
+        vertical = [u for u in _units['length'] if u != 'lat-long']
+        if not (_ncutils._unit_matches_contract(value, 'm')
+                or _ncutils._normalize_cf_unit(value) in vertical):
+            raise ValueError(
+                f"assume_units {value!r} is not a length unit GeoClaw "
+                f"recognizes; use one of {', '.join(vertical)}.")
+        return value
+
+    def _check_assume_units_type(self, file_type):
+        """Refuse ``assume_units`` on a file that is not netCDF (type 4).
+
+        *file_type* is the entry's type once it is known (set, or inferred
+        from the extension).  ASCII is always read as meters and topo.data
+        carries no scale factor for it, so the setting could not reach
+        Fortran and ``read()`` would disagree with what the run loads.
+        """
+        if (self.assume_units is not None and file_type is not None
+                and abs(int(file_type)) != 4):
+            raise ValueError(
+                f"assume_units is set for {self.path}, but it applies only "
+                f"to netCDF files ({self._type_field}=4); an ASCII file is "
+                f"always read as meters. Convert the file to meters, or to "
+                f"netCDF, instead.")
 
     def settings(self):
         """The settings as a dict, ready to pass as keywords to ``read()``."""

@@ -201,6 +201,12 @@ def _warn_unsupported_1d_preprocessing(t):
             requested.append(name)
     if getattr(t, 'negate_z', False):
         requested.append('negate_z')
+    # Meters is what 1D loads anyway, so only a converting unit is ignored.
+    _assumed = getattr(t, 'assume_units', None)
+    if _assumed is not None:
+        from clawpack.geoclaw import netcdf_utils as _ncutils
+        if not _ncutils._unit_matches_contract(_assumed, 'm'):
+            requested.append('assume_units')
 
     if requested:
         warnings.warn(
@@ -617,6 +623,7 @@ class TopographyData(clawpack.clawutil.data.ClawData):
                         f"inferred from its extension. Set topo_type on its "
                         f"TopoFile.")
                 topo.topo_type = topo_type
+            topo._check_assume_units_type(topo_type)
 
             # Type 5 (GeoTIFF) is readable in Python but has no case(5) in the
             # Fortran reader, which aborts with "Unrecognized topo_type".
@@ -683,7 +690,10 @@ class TopographyData(clawpack.clawutil.data.ClawData):
             # Opened without crop_bounds so the longitude extent can be read
             # before deciding whether the crop needs wrapping; setting them at
             # construction would validate (and reject) a cross-seam crop first.
-            with _ncutils.TopoInspector(fname) as insp:
+            # assume_units reaches both paths below through the inspector:
+            # _check_topo_units() here and inspect_topo() in topo_entries().
+            with _ncutils.TopoInspector(
+                    fname, assume_units=topo.assume_units) as insp:
                 if insp.var_name is None:
                     insp.var_name = insp._find_topo_var_name()
 
@@ -1185,11 +1195,13 @@ class DTopoData(clawpack.clawutil.data.ClawData):
                     f"time_reference is set for {d.path}, but it applies "
                     f"only to netCDF dtopo (dtopo_type=4) with a dated time "
                     f"axis; an ASCII file's header gives t0 directly.")
+            d._check_assume_units_type(d.dtopo_type)
             if abs(d.dtopo_type) == 4:
                 from clawpack.geoclaw import netcdf_utils as _ncutils
                 from clawpack.geoclaw.topotools import extract_datum
                 with _ncutils.DTopoInspector(
-                        fname, time_reference=d.time_reference) as _insp:
+                        fname, time_reference=d.time_reference,
+                        assume_units=d.assume_units) as _insp:
                     # A recognized non-meter deformation unit yields a
                     # scale_factor Fortran applies on read.
                     _meta = _insp.inspect_dtopo()

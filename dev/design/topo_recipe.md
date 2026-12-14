@@ -6,6 +6,11 @@ past its file stays an error at `make data`; users compute the intersection
 in setrun.py (Randy's docs example), and a robust intersection helper is
 deferred to #788 (roadmap §2.7).*
 
+*Update (2026-12-14, branch `assume-units-setrun`): both recipes gained
+`assume_units` (netCDF only); see "Units of a file that declares none" below
+and `units_policy.md`. Verified by `tests/test_assume_units_setrun.py` and the
+`assume_km` variant of `examples/tsunami/bowl-slosh-netcdf`.*
+
 ## Problem
 
 `Topography` and `DTopography` do two jobs:
@@ -40,8 +45,8 @@ a deprecation cycle. After v5.15 they can't.
 
 | Class | Module | Fields |
 |---|---|---|
-| `TopoFile` | `topotools` | `path`, `topo_type`, `crop_extent`, `coarsen`, `buffer`, `align`, `x_shift`, `y_shift`, `z_shift`, `negate_z` |
-| `DTopoFile` | `dtopotools` | `path`, `dtopo_type`, `crop_extent`, `coarsen`, `buffer`, `align`, `x_shift`, `y_shift`, `z_shift`, `negate_z` |
+| `TopoFile` | `topotools` | `path`, `topo_type`, `crop_extent`, `coarsen`, `buffer`, `align`, `x_shift`, `y_shift`, `z_shift`, `negate_z`, `assume_units` |
+| `DTopoFile` | `dtopotools` | `path`, `dtopo_type`, `crop_extent`, `coarsen`, `buffer`, `align`, `x_shift`, `y_shift`, `z_shift`, `negate_z`, `assume_units`, `time_reference` |
 
 The two classes have the same fields (the type field is named as on
 `Topography`/`DTopography`), the same defaults and the same validation.
@@ -126,6 +131,31 @@ The two classes have the same fields (the type field is named as on
 | dict | Unreleased form on `master`; removed (`TypeError` naming `TopoFile`). |
 | `Topography` / `DTopography` | Unreleased form on `master`; `TypeError` naming `TopoFile`. |
 
+### Units of a file that declares none
+
+`assume_units` (both classes, default `None`) states the vertical unit of a
+netCDF file whose elevation or deformation variable has no `units` attribute.
+Before it, a setrun.py user could only accept the "assuming 'm'" warning or
+edit the file, because the writers built their inspectors without it.
+
+- netCDF only. Setting it on an ASCII entry raises at `make data` and in
+  `read()`: ASCII is always meters, `topo.data` carries no scale factor for
+  it, so `read()` would disagree with what Fortran loads.
+- Checked when set: a length unit GeoClaw recognizes (`m`, `cm`, `km`, `ft`,
+  ...), not `lat-long`.
+- A declared `units` attribute wins; the setting is only a fallback.
+- Python-only. The writer passes it to `TopoInspector`/`DTopoInspector`, and
+  the resolved unit reaches Fortran as the descriptor's `nc_scale_factor`,
+  which Fortran already applies. Both topo write paths (one entry, and the
+  `topo_entries()` split across the antimeridian) share the inspector.
+- 1D: a converting unit is listed among the ignored preprocessing settings;
+  `'m'` is not, since meters is what 1D loads.
+- Not written to or read back from `topo.data`/`dtopo.data`; the scale factor
+  is.
+
+The met counterpart is `Storm.met_assume_units` (a `{role: unit}` dict); see
+`units_policy.md`.
+
 ### Out of scope
 
 - Met forcing: `GriddedMetForcing` (`met/gridded.py`) is already a recipe
@@ -200,6 +230,10 @@ tree before it (`5fc5e7cc`):
       preprocessing, dtopo, bowl-slosh-netcdf, isaac, chile2010 and
       `tests/regression`: 67 passed, 1 xfailed, 3 deselected (marker-gated),
       no regression data regenerated
+- [x] `assume_units` on both recipes (netCDF only), branch
+      `assume-units-setrun`: `tests/test_assume_units_setrun.py` and
+      bowl-slosh-netcdf `assume_km` (Fortran gauge matches the meters
+      reference; fails with the old writer)
 - [ ] User docs: the `topochanges` doc branch (rjleveque/doc#5) still shows
       the attribute form in `setrun_geoclaw.rst`, `topotools_module.rst` and
       `topodata_format.rst`
