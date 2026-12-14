@@ -153,15 +153,16 @@ class GriddedMetForcing(CheckedSettings):
     # =========================================================================
     # Read Routines
     @classmethod
-    def read_data(cls, path: Path, verbose: bool=False):
+    def read_data(cls, path, verbose: bool=False):
         r"""Read in a data derived storm data information file
 
         :Input:
-         - *path* (string) Path to the file to be read.
+         - *path* (str or Path) Path to the file to be read.
          - *verbose* (bool) Output more info regarding reading.
         """
         self = cls()
 
+        path = Path(path)
         with path.open() as data_file:
             data_file.readline()
             self.time_offset = np.datetime64(data_file.readline()[:19])
@@ -261,7 +262,10 @@ class GriddedMetForcing(CheckedSettings):
     # Write Routines
     def write_data(self, path, dim_mapping=None, var_mapping=None,
                    met_inspector=None, verbose=False):
-        r"""
+        r"""Write the GeoClaw descriptor for this forcing to *path*.
+
+        :Input:
+         - *path* (str or Path) Descriptor file to write.
          """
         # Only one format right now
         _data_file_format_mapping = {'ascii': 1, 'nws12': 1, "owi": 1,
@@ -292,6 +296,7 @@ class GriddedMetForcing(CheckedSettings):
                     f"{self.crop_extent!r}")
             crop_str = ' '.join(repr(float(v)) for v in self.crop_extent)
 
+        path = Path(path)
         with path.open("w") as data_file:
             # Write header
             data_file.write("# Data Derived Storm\n")

@@ -666,6 +666,23 @@ Delivered on branch `met-deprefix-gridded`.
   through a mixin split out of `coordinate_tools.InputRecipe`, with no names
   moved or renamed. Plan and verification: `topo_input_roadmap.md` §2.9.
 
+- **S10. Met I/O bugs found updating the surge examples to 5.15 — ✅ DONE
+  (`met-io-fixes`, PR #NNN, verified against base `8d69d2fa`).** Running the
+  `apps/surge-examples` storms against v5.15.0 turned up three Python bugs
+  outside the Fortran path, each now covered by a test that fails without the fix:
+  - `StormTrack.plot(t_range=...)` filtered positions but indexed categories
+    and swath radii from the start of the track, so colours and circles
+    belonged to the wrong times (`test_plot_t_range_keeps_categories_and_radii_aligned`).
+  - `GriddedMetForcing.write_data` / `read_data` called `path.open()` and so
+    failed on a `str` path (`test_gridded_write_read_accept_str_path`).
+  - `util.fetch_noaa_tide_data` raised "Received data for different times" when
+    `begin_date` was not on a 6 minute (or hourly) boundary: NOAA starts each
+    product at its first sample at or after the requested time, and water levels
+    and predictions do not always share offsets. The range is now widened to
+    whole intervals (`test_unaligned_begin_date`, `test_unaligned_hourly`; also
+    checked live against station 8661070, 2018-09-12 07:15).
+  The `FrictionData.read` fix in the same PR is tracked in `friction-file-plan.md`.
+
 ### MEDIUM TERM
 
 - **M1. Parametric-family offline wind-field generator (Python).** Turn a

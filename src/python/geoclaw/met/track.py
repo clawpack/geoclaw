@@ -903,7 +903,9 @@ class StormTrack(Track):
          - *plot_swath* (bool) Plot a swath around the track using one of the
             methods determined by what radius information is provided.  Default
             is False.
-         - *radius* (None or float or numpy.ndarray)
+         - *radius* (None or float or numpy.ndarray) Swath radius.  None uses
+            *storm_radius*; an array has one value per track time (or per
+            time inside *t_range*).
          - *coordinate_system* (int)
          - *fill_alpha* (float)
          - *fill_color* (color)
@@ -913,15 +915,18 @@ class StormTrack(Track):
 
         import matplotlib.pyplot as plt
 
-        # Extract information for plotting the track/swath
-        t = self.t
-        x = self.eye_location[:, 0]
-        y = self.eye_location[:, 1]
+        # Extract information for plotting the track/swath.  `keep` selects
+        # the points inside t_range; every per-time array used below (track
+        # points, categories, radii) must be restricted with the same mask so
+        # that index i refers to the same time in all of them.
+        num_times = len(self.t)
+        keep = np.ones(num_times, dtype=bool)
         if t_range is not None:
-            t = np.ma.masked_outside(t, t_range[0], t_range[1])
-            x = np.ma.array(x, mask=t.mask).compressed()
-            y = np.ma.array(y, mask=t.mask).compressed()
-            t = t.compressed()
+            keep = ~np.ma.getmaskarray(
+                np.ma.masked_outside(self.t, t_range[0], t_range[1]))
+        t = np.asarray(self.t)[keep]
+        x = np.asarray(self.eye_location[:, 0])[keep]
+        y = np.asarray(self.eye_location[:, 1])[keep]
 
         # Plot track
         if categorization is None:
@@ -936,8 +941,10 @@ class StormTrack(Track):
             cat_color_defaults = {5: 'red', 4: 'yellow', 3: 'orange',
                                   2: 'green', 1: 'blue', 0: 'gray',
                                   -1: 'lightgray'}
+            categories = np.asarray(
+                self.category(categorization=categorization))[keep]
             colors = [cat_colors.get(category, cat_color_defaults[category])
-                      for category in self.category(categorization=categorization)]
+                      for category in categories]
             # Remove color from kwargs if they were given
             kwargs.pop('color', None)
             for i in range(t.shape[0] - 1):
@@ -978,7 +985,16 @@ class StormTrack(Track):
                 # readers legitimately produce NaN here (HURDAT2 carries no
                 # outer radius at all), so mask those segments out rather than
                 # refusing to plot the track.
-                _radius = np.asarray(_radius, dtype=float)
+                _radius = np.atleast_1d(np.asarray(_radius, dtype=float))
+                # Radii given for the whole track are restricted to t_range
+                # like the track points; an array already matching the
+                # restricted points is used as is.
+                if _radius.shape[0] == num_times:
+                    _radius = _radius[keep]
+                elif _radius.shape[0] != t.shape[0]:
+                    raise ValueError(
+                        f"radius has {_radius.shape[0]} values but the track "
+                        f"has {num_times} times ({t.shape[0]} in t_range).")
                 drawable = np.isfinite(_radius) & (_radius > 0.0)
                 if not drawable.any():
                     warnings.warn(

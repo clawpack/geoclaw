@@ -18,6 +18,7 @@ Module provides provides utility functions.
  - fetch_noaa_tide_data - Fetches water levels and tide predictions
 """
 
+import datetime
 import io
 import os
 import os.path
@@ -431,6 +432,18 @@ def wrap_coords(input_path, output_path=None, force=False, dim_mapping=None):
         wrapped_ds.to_netcdf(output_path)
 
 
+def _align_to_step(begin, end, step):
+    """Round *begin* down and *end* up to multiples of *step* past midnight.
+
+    *step* must divide a day evenly (6 minutes and 1 hour both do).
+    """
+    begin_midnight = begin.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_midnight = end.replace(hour=0, minute=0, second=0, microsecond=0)
+    begin = begin_midnight + ((begin - begin_midnight) // step) * step
+    end = end_midnight - ((end_midnight - end) // step) * step
+    return begin, end
+
+
 def fetch_noaa_tide_data(station, begin_date, end_date, time_zone='GMT',
                          datum='STND', units='metric', cache_dir=None,
                          verbose=True, product='water_level', timeout=30):
@@ -454,7 +467,9 @@ def fetch_noaa_tide_data(station, begin_date, end_date, time_zone='GMT',
     :Required Arguments:
       - station (string): 7 character station ID
       - begin_date (datetime): start of date/time range of retrieval
-      - end_date (datetime): end of date/time range of retrieval
+      - end_date (datetime): end of date/time range of retrieval.  The
+        range is widened to whole sampling intervals (begin rounded down,
+        end rounded up) so water levels and predictions share time stamps.
 
     :Optional Arguments:
       - time_zone (string): see NOAA API documentation for possible values
@@ -489,6 +504,18 @@ def fetch_noaa_tide_data(station, begin_date, end_date, time_zone='GMT',
         raise ValueError('Unknown product {!r}, expected one of {}'.format(
             product, ', '.join(NOAA_WATER_LEVEL_PRODUCTS)))
     water_level_header, interval = NOAA_WATER_LEVEL_PRODUCTS[product]
+
+    # NOAA starts each series at the first sample at or after begin_date,
+    # and water levels and predictions are not always sampled on the same
+    # offsets within the interval, so an unaligned begin_date gives series
+    # that cannot be compared; widen the range to whole intervals
+    step = datetime.timedelta(minutes=60 if interval == 'h' else 6)
+    aligned_begin, aligned_end = _align_to_step(begin_date, end_date, step)
+    if verbose and (aligned_begin, aligned_end) != (begin_date, end_date):
+        print('Widening requested range to {} - {} to align with the {} '
+              'minute sampling interval'.format(
+                  aligned_begin, aligned_end, int(step.total_seconds() // 60)))
+    begin_date, end_date = aligned_begin, aligned_end
 
     def fetch(product, expected_header, col_idx, col_types, interval=None):
         noaa_params = get_noaa_params(product)

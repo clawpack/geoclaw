@@ -1408,3 +1408,78 @@ def test_plot_swath_tolerates_missing_radius():
         track.plot(ax, plot_swath=True, radius=100e3)
     finally:
         plt.close(figure)
+
+
+@pytest.mark.python
+@pytest.mark.storm
+def test_plot_t_range_keeps_categories_and_radii_aligned():
+    """With ``t_range``, segment colors and swath radii belong to the plotted points.
+
+    ``plot`` used to restrict only the track points to ``t_range`` and then
+    index the full-length category and radius arrays, so colors and radii
+    were taken from the start of the track rather than the plotted window.
+    """
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    n = 8
+    track = StormTrack()
+    track.t = (np.datetime64("2020-01-01T00:00")
+               + np.arange(n) * np.timedelta64(6, "h"))
+    track.eye_location = np.column_stack([np.linspace(-90.0, -80.0, n),
+                                          np.linspace(20.0, 30.0, n)])
+    # Weak at the start, strong inside the window, so a misalignment shows.
+    track.max_wind_speed = np.array([10.0, 12.0, 15.0, 40.0, 50.0, 60.0, 70.0, 20.0])
+    track.storm_radius = np.linspace(100e3, 800e3, n)
+
+    t_range = [track.t[3], track.t[6]]
+    keep = slice(3, 7)
+    categories = np.asarray(track.category(categorization="NHC"))
+    assert set(categories[keep]).isdisjoint(categories[:3])
+
+    defaults = {5: 'red', 4: 'yellow', 3: 'orange', 2: 'green', 1: 'blue',
+                0: 'gray', -1: 'lightgray'}
+    figure, ax = plt.subplots()
+    try:
+        track.plot(ax, t_range=t_range, categorization="NHC",
+                   plot_swath=True, coordinate_system=1)
+        drawn = [mcolors.to_hex(line.get_color()) for line in ax.lines]
+        expected = [mcolors.to_hex(defaults[c]) for c in categories[keep][:-1]]
+        assert drawn == expected
+
+        # First and last circles are the end points of the window.
+        circles = [p for p in ax.patches if isinstance(p, plt.Circle)]
+        assert circles[0].radius == pytest.approx(track.storm_radius[3])
+        assert circles[1].radius == pytest.approx(track.storm_radius[6])
+        assert circles[0].center == pytest.approx(tuple(track.eye_location[3]))
+    finally:
+        plt.close(figure)
+
+    # A radius array for the window only is still accepted; a wrong length is not.
+    figure, ax = plt.subplots()
+    try:
+        track.plot(ax, t_range=t_range, plot_swath=True, coordinate_system=1,
+                   radius=np.full(4, 50e3))
+        with pytest.raises(ValueError, match="radius has 3 values"):
+            track.plot(ax, t_range=t_range, plot_swath=True,
+                       coordinate_system=1, radius=np.full(3, 50e3))
+    finally:
+        plt.close(figure)
+
+
+@pytest.mark.python
+@pytest.mark.storm
+def test_gridded_write_read_accept_str_path(tmp_path):
+    """write_data/read_data take a str path as well as a Path."""
+    as_path = tmp_path / "as_path.storm"
+    as_str = tmp_path / "as_str.storm"
+    _make_ascii_gridded().write_data(as_path)
+    _make_ascii_gridded().write_data(str(as_str))
+    assert as_str.read_text() == as_path.read_text()
+
+    from_str = GriddedMetForcing.read_data(str(as_str))
+    from_path = GriddedMetForcing.read_data(as_path)
+    assert from_str.file_paths == from_path.file_paths
+    assert from_str.time_offset == from_path.time_offset
