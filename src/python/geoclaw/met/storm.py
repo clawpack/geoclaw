@@ -206,6 +206,7 @@ class Storm(object):
     met_fill_action = _gridded_delegate("met_fill_action")
     met_time_offset = _gridded_delegate("met_time_offset")
     met_variable_map = _gridded_delegate("met_variable_map")
+    met_assume_units = _gridded_delegate("met_assume_units")
 
     # ==========================================================================
     #  Attribute names

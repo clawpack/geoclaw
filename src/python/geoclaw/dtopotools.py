@@ -1176,6 +1176,10 @@ class DTopoFile(coordinate_tools.InputRecipe):
     file decides: a GeoClaw-written file keeps its times, any other dated
     axis starts at its first time (dev/design/topo_input_roadmap.md §2.8).
 
+    ``assume_units`` (netCDF only) is the unit of a deformation variable with
+    no ``units`` attribute, e.g. ``'m'`` to silence the missing-units warning
+    or ``'cm'`` to convert; see :class:`coordinate_tools.InputRecipe`.
+
     The ``[dtopo_type, path]`` list form is still accepted in ``dtopofiles``
     and is the same as ``DTopoFile(path, dtopo_type)``.
     """
@@ -1212,6 +1216,9 @@ class DTopoFile(coordinate_tools.InputRecipe):
         """
         if self.path is None:
             raise ValueError("DTopoFile.path is not set")
+        self._check_assume_units_type(
+            self.dtopo_type if self.dtopo_type is not None
+            else topotools.determine_topo_type(self.path, default=3))
         dtopo = DTopography()
         dtopo.read(self.path, dtopo_type=self.dtopo_type, **self.settings(),
                    **kwargs)

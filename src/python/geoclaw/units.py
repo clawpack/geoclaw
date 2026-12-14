@@ -186,7 +186,7 @@ UNITS_POLICY: tuple[UnitsPolicyRow, ...] = (
         reader='Topography.read (topo_type=4)',
         contract='m',
         declared_in_file=True,
-        override='assume_units (str)',
+        override='assume_units (str); TopoFile.assume_units in setrun.py',
         # #782: vertical values are effectively always meters and many real
         # files (NCEI CUDEM tiles) declare nothing.  Warn, because the file
         # could have declared them; rule 5 still checks the magnitude.
@@ -211,7 +211,7 @@ UNITS_POLICY: tuple[UnitsPolicyRow, ...] = (
         reader='DTopoInspector (deformation)',
         contract='m',
         declared_in_file=True,
-        override='assume_units (str)',
+        override='assume_units (str); DTopoFile.assume_units in setrun.py',
         on_missing='warn+assume',   # #782, as for topo_netcdf
         on_convertible='convert+warn',
         on_unrecognized='raise',
@@ -248,7 +248,8 @@ UNITS_POLICY: tuple[UnitsPolicyRow, ...] = (
         reader='MetInspector (wind, pressure)',
         contract='m/s, Pa',
         declared_in_file=True,
-        override='assume_units (dict; bool deprecated), format_units (dict)',
+        override=('assume_units (dict; bool deprecated), format_units (dict); '
+                  'Storm.met_assume_units (dict) in setrun.py'),
         on_missing='raise',
         on_convertible='convert+warn',
         on_unrecognized='raise',
