@@ -93,7 +93,7 @@ for each cell (i,j) incl. ghosts:      ! aux(1)=topo already set by setaux
 ### Task 3 — Python `FrictionData`
 - `write()`: emit each entry as `[friction_type, path]` mirroring `topofiles`; fix the format string; write the abspath resolved relative to `out_file`'s directory (existing intent).
 - `read()`: parse `num_friction_files` and the entries instead of hard-coding empty.
-- **Status (2026-12-14, `met-io-fixes`, PR #NNN, verified against base
+- **Status (2026-12-14, PR #804, verified against base
   `8d69d2fa`):** the *regions* half of `read()` now round-trips. Before, it
   parsed each region line whole, so the trailing `=: name` labels ended up in
   the region lists; it also read `variable_friction` with `bool()` on the

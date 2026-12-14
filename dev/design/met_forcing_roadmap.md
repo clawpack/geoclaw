@@ -667,7 +667,7 @@ Delivered on branch `met-deprefix-gridded`.
   moved or renamed. Plan and verification: `topo_input_roadmap.md` §2.9.
 
 - **S10. Met I/O bugs found updating the surge examples to 5.15 — ✅ DONE
-  (`met-io-fixes`, PR #NNN, verified against base `8d69d2fa`).** Running the
+  (PR #804, verified against base `8d69d2fa`).** Running the
   `apps/surge-examples` storms against v5.15.0 turned up three Python bugs
   outside the Fortran path, each now covered by a test that fails without the fix:
   - `StormTrack.plot(t_range=...)` filtered positions but indexed categories
