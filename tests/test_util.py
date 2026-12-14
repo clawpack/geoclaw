@@ -266,3 +266,79 @@ class TestFetchNoaaTideData:
 
         # replace 'util.urlopen' with mock implementation
         util.urlopen = mock_urlopen
+
+    def test_unaligned_begin_date(self):
+        """An off-interval begin/end is widened to whole 6 minute steps.
+
+        NOAA starts each series at its first sample at or after begin_date,
+        and the two products are not always sampled on the same offsets, so
+        an unaligned request used to yield mismatched series.
+        """
+        cache_dir = os.path.join(self.temp_dir,
+                                 self.test_unaligned_begin_date.__name__)
+
+        water_level_response = \
+            ('Date Time, Water Level, Sigma, O or I (for verified), F, R, L, Quality\n'
+             '2000-10-30 12:12,1.003,0.003,0,0,0,0,v\n'
+             '2000-10-30 12:18,1.004,0.004,0,0,0,0,v\n'
+             '2000-10-30 12:24,1.005,0.005,0,0,0,0,v\n')
+        predictions_response = ('Date Time, Prediction\n'
+                                '2000-10-30 12:12,1.103\n'
+                                '2000-10-30 12:18,1.104\n'
+                                '2000-10-30 12:24,1.105\n')
+
+        requested = []
+
+        def mock_read_response(url):
+            requested.append(url)
+            if 'product=water_level' in url:
+                return water_level_response
+            if 'product=predictions' in url:
+                return predictions_response
+            raise AssertionError
+        self._monkey_patch_urlopen(mock_read_response)
+
+        date_time, water_level, prediction = fetch_noaa_tide_data(
+            self.station, datetime.datetime(2000, 10, 30, 12, 15),
+            datetime.datetime(2000, 10, 30, 12, 20), cache_dir=cache_dir)
+
+        assert len(requested) == 2
+        for url in requested:
+            assert 'begin_date=20001030+12%3A12' in url
+            assert 'end_date=20001030+12%3A24' in url
+        assert os.path.isdir(os.path.join(cache_dir, 'water_level',
+                                          self.station,
+                                          '200010301212_200010301224'))
+        np.testing.assert_equal(
+            date_time, np.array(['2000-10-30T12:12', '2000-10-30T12:18',
+                                 '2000-10-30T12:24'], dtype='datetime64[m]'))
+        np.testing.assert_equal(water_level, [1.003, 1.004, 1.005])
+        np.testing.assert_equal(prediction, [1.103, 1.104, 1.105])
+
+    def test_unaligned_hourly(self):
+        """hourly_height requests are widened to whole hours."""
+        cache_dir = os.path.join(self.temp_dir,
+                                 self.test_unaligned_hourly.__name__)
+        requested = []
+
+        def mock_read_response(url):
+            requested.append(url)
+            if 'product=hourly_height' in url:
+                return ('Date Time, Water Level, Sigma, I, L \n'
+                        '1992-12-11 00:00,2.835,0.0,0,0\n'
+                        '1992-12-11 01:00,2.900,0.0,0,0\n')
+            if 'product=predictions' in url:
+                return ('Date Time, Prediction\n'
+                        '1992-12-11 00:00,2.208\n'
+                        '1992-12-11 01:00,2.331\n')
+            raise AssertionError
+        self._monkey_patch_urlopen(mock_read_response)
+
+        fetch_noaa_tide_data(self.station,
+                             datetime.datetime(1992, 12, 11, 0, 30),
+                             datetime.datetime(1992, 12, 11, 0, 45),
+                             cache_dir=cache_dir, product='hourly_height')
+        assert len(requested) == 2
+        for url in requested:
+            assert 'begin_date=19921211+00%3A00' in url
+            assert 'end_date=19921211+01%3A00' in url

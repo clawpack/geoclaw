@@ -549,3 +549,35 @@ def test_1d_preprocessing_request_warns(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+@pytest.mark.parametrize("variable_friction", [False, True])
+def test_friction_data_roundtrip(tmp_path, variable_friction):
+    """FrictionData.read returns what FrictionData.write wrote.
+
+    read() used to parse the logical with ``bool(...)`` (so "F" read back as
+    True), always expected a region block (which write() omits when variable
+    friction is off), and did not undo write()'s 1-based friction_index.
+    """
+    original = clawpack.geoclaw.data.FrictionData()
+    original.variable_friction = variable_friction
+    original.friction_index = 3
+    if variable_friction:
+        original.friction_regions.append([[-98.0, 25.25], [-90.0, 30.0],
+                                          [np.inf, -10.0, -200.0, -np.inf],
+                                          [0.030, 0.012, 0.022]])
+        original.friction_regions.append([[-100.0, 20.0], [-80.0, 32.0],
+                                          [np.inf, 0.0, -np.inf],
+                                          [0.030, 0.022]])
+    path = tmp_path / "friction.data"
+    original.write(str(path))
+
+    read = clawpack.geoclaw.data.FrictionData()
+    read.read(str(path))
+    assert read.variable_friction is variable_friction
+    assert read.friction_index == original.friction_index
+    assert len(read.friction_regions) == len(original.friction_regions)
+    for got, want in zip(read.friction_regions, original.friction_regions):
+        for got_part, want_part in zip(got, want):
+            np.testing.assert_allclose(np.asarray(got_part, dtype=float),
+                                       np.asarray(want_part, dtype=float))

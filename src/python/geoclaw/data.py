@@ -1679,21 +1679,31 @@ class FrictionData(clawpack.clawutil.data.ClawData):
             data_file.readline()
 
             # Generic data
-            self.variable_friction = bool(data_file.readline().split("=:")[0])
-            self.friction_index = int(data_file.readline().split("=:")[0])
+            self.variable_friction = _parse_bool(
+                data_file.readline().split("=:")[0])
+            # Written with Fortran (1-based) indexing, see write()
+            self.friction_index = int(data_file.readline().split("=:")[0]) - 1
             data_file.readline()
+
+            self.friction_regions = []
+            self.friction_files = [] # Is not supported
+            # write() only writes the regions when variable friction is on
+            if not self.variable_friction:
+                return
+
             num_regions = int(data_file.readline().split("=:")[0])
             data_file.readline()
-            # Regions
-            self.friction_regions = []
+            # Regions -- parse only the value, not the "=: name" that follows
+            def read_value():
+                return self._parse_value(data_file.readline().split("=:")[0])
+
             for n in range(num_regions):
-                lower = self._parse_value(data_file.readline())
-                upper = self._parse_value(data_file.readline())
-                depths = self._parse_value(data_file.readline())
-                coeff = self._parse_value(data_file.readline())
+                lower = read_value()
+                upper = read_value()
+                depths = read_value()
+                coeff = read_value()
                 self.friction_regions.append([lower, upper, depths, coeff])
                 data_file.readline()
-            self.friction_files = [] # Is not supported
 
 
     def write(self, out_file='friction.data', data_source='setrun.py'):
