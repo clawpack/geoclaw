@@ -61,6 +61,10 @@ All under `doc/doc/`:
 - Fix the broken `:ref:` targets (`_storm_module`, `_surge_module`).
 - Surface gridded met forcing into the surge cluster (dedicated
   `gridded_met_forcing.rst` or promote the `netcdf.rst` section) so it is discoverable.
+  Include a **supported met data layouts** section: rectilinear lon–lat grids
+  only; curvilinear, rotated-pole, staggered, unstructured/reduced grids and
+  in-domain longitude seams must be regridded once in preprocessing. Table and
+  rationale in `gridded_met_interp_theory.md` §1.6 (added 2026-12-16).
 - New "What's new in met forcing" + migration page (`met_forcing_whatsnew.rst`) in
   the surge cluster + toctree. Advertises the object model
   (`Track`/`StormTrack`/`ParametricMetForcing`/`GriddedMetForcing`), explicit

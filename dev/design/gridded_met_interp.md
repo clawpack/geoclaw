@@ -1,7 +1,14 @@
 # Gridded met forcing — spatial interpolation fix
 
-*Status: **PR 1 tests in place (red on `main`); fix not implemented**. Branch `met-interp-bilinear`.
-Verified against `main` @ `411b1c97`.*
+*Status: **PR 1 tests in place (red on `main`); theory and algorithms written up
+for review; fix not implemented**. Branch `met-interp-bilinear`, rebased and
+re-verified against `main` @ `a419e353` (2026-12-16: 5 `test_gridded_interp_*`
+red, other 9 green).*
+
+The mathematics, floating-point requirements and pseudocode for PR 1 (and the
+constraints they place on PR 2) are in
+[`gridded_met_interp_theory.md`](gridded_met_interp_theory.md). This doc keeps
+the plan, decisions and progress.
 
 Two problems in `src/2d/shallow/surge/gridded_met_forcing_module.f90`, fixed in
 two PRs:
@@ -98,7 +105,23 @@ Decisions (maintainer):
 3. **Degenerate axis** (`N = 1`). Today `lon(2) − lon(1)` reads out of bounds.
    Either reject `N < 2` at read time or define the weight as 0. Proposal:
    reject in `set_storm`.
-4. **Unchanged.** The crop ramp, ascending-latitude normalization (l.501),
+4. **Weights clamped as well as indices** (decided 2026-12-16). Clamping only
+   the index gives linear extrapolation; clamping the weights to [0, 1] gives
+   constant extrapolation and keeps the discrete maximum principle.
+5. **Preconditions checked in `set_storm`** (decided 2026-12-16): N ≥ 2 and
+   strictly increasing longitude *and* latitude, after wrap/shift/crop/flip.
+   This also turns two silent failures into errors: descending longitude, and
+   `lon_wrap = 360` seams (theory doc §5.4).
+6. **Exact node reproduction is a maintained property** (decided 2026-12-16),
+   including the last node (w = 1). Requirements W1–W3 in the theory doc §4;
+   PR 2's fast path must keep the same tie rule.
+7. **Legacy switch ships in v5.15.1** (decided 2026-12-16): bilinear default,
+   `spatial_interp='legacy'` opt-out that reproduces the old goldens and warns;
+   removed in v5.16. Design in the theory doc §5.5.
+8. **Implementation shape** (decided 2026-12-16): nested convex evaluation;
+   `bracket`/`weight` as module-level `pure` procedures; integer code for the
+   switch's data-file line; no Fortran unit-test driver (theory doc §7).
+9. **Unchanged.** The crop ramp, ascending-latitude normalization (l.501),
    `x_shift`/`y_shift` and the scaling factors all act outside `spatial_interp`.
    PR 1 must not touch them, and the existing tests pin them.
 
@@ -204,6 +227,15 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
     the pre-asymptotic coarse pair.
   - **What PR 1 should give** (numpy model of true bilinear): about 0.70–0.72
     of the bound, and rates of 1.97 and 2.00.
+- [x] Rebased onto `main` @ `a419e353`; tests re-verified (2026-12-16).
+- [x] Theory, floating-point requirements and algorithms
+  (`gridded_met_interp_theory.md`), for review.
+- [ ] Extra tests from the theory doc §6: last-node (w = 1), non-uniform
+  netCDF axis, maximum principle, precondition failures, legacy switch.
 - [ ] PR 1 implementation (maintainer).
+- [ ] Unsupported-layout visibility (theory doc §1.6), outside PR 1: Python
+  write-time check for 2-D coordinates / mismatched field shapes, and the
+  user-docs table (`met_forcing_docs_plan.md` item B).
+- [ ] Legacy switch plumbing (Python + Fortran dispatch) and `*_legacy.txt` goldens.
 - [ ] PR 1 goldens regenerated + change summary.
 - [ ] PR 2 implementation + round-off equivalence + profile.
