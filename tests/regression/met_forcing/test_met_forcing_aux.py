@@ -82,8 +82,11 @@ def _holland_storm(path):
     s.write(path, file_format="geoclaw")
 
 
-def _netcdf_forcing(nc_path, descriptor_path):
-    """Build a gridded netCDF forcing file (Gaussian vortex) + descriptor."""
+def _netcdf_forcing(nc_path, descriptor_path, **storm_attrs):
+    """Build a gridded netCDF forcing file (Gaussian vortex) + descriptor.
+
+    *storm_attrs* are set on the ``Storm`` before the descriptor is written.
+    """
     xr = pytest.importorskip("xarray")
     pytest.importorskip("netCDF4")
 
@@ -131,10 +134,12 @@ def _netcdf_forcing(nc_path, descriptor_path):
     s.time_offset = TIME_OFFSET
     s.file_format = "netcdf"
     s.file_paths = [nc_path]
+    for name, value in storm_attrs.items():
+        setattr(s, name, value)
     s.write(descriptor_path, file_format="data")
 
 
-def _owi_forcing(pre_path, win_path, descriptor_path):
+def _owi_forcing(pre_path, win_path, descriptor_path, **storm_attrs):
     """Build a small OWI WIN/PRE pair (Gaussian vortex) + format-1 descriptor.
 
     Mirrors the netCDF vortex so the OWI (ASCII, format-1) branch of the Fortran
@@ -166,6 +171,8 @@ def _owi_forcing(pre_path, win_path, descriptor_path):
     data = OWIData(time=time, longitude=lon, latitude=lat,
                    wind_u=u, wind_v=v, pressure=p)
     forcing = GriddedMetForcing().to_owi(data, pre_path, win_path)
+    for name, value in storm_attrs.items():
+        setattr(forcing, name, value)
     forcing.write_data(descriptor_path)
 
 
@@ -258,19 +265,26 @@ def _netcdf_build_vars():
     return {"USE_NETCDF": "1", "NETCDF_FFLAGS": fflags, "NETCDF_LFLAGS": flibs}
 
 
-def _run_case(tmp_path, forcing, prebuilt, return_path=False, **setrun_kwargs):
-    """Generate inputs, install the shared build, run, return the aux arrays."""
+def _run_case(tmp_path, forcing, prebuilt, return_path=False, storm_attrs=None,
+              **setrun_kwargs):
+    """Generate inputs, install the shared build, run, return the aux arrays.
+
+    *storm_attrs* (gridded forcings only) are set on the forcing object before
+    its descriptor is written.
+    """
+    storm_attrs = storm_attrs or {}
     topo_path = tmp_path / "flat.tt3"
     _flat_topo(topo_path)
 
     if forcing == "data":
         nc_path = tmp_path / "met.nc"
         storm_path = tmp_path / "met.storm"
-        _netcdf_forcing(nc_path, storm_path)
+        _netcdf_forcing(nc_path, storm_path, **storm_attrs)
     elif forcing == "owi":
         # OWI/ASCII (format 1) needs no NetCDF build.
         storm_path = tmp_path / "met.storm"
-        _owi_forcing(tmp_path / "met.PRE", tmp_path / "met.WIN", storm_path)
+        _owi_forcing(tmp_path / "met.PRE", tmp_path / "met.WIN", storm_path,
+                     **storm_attrs)
     else:
         storm_path = tmp_path / "test.storm"
         _holland_storm(storm_path)
@@ -456,8 +470,12 @@ def _matched_vortex():
     return lon, lat, time, u, v, p
 
 
-def _write_matched_netcdf(nc_path, storm_path, lon, lat, time, u, v, p):
-    """Write a CF NetCDF forcing + descriptor from explicit field arrays."""
+def _write_matched_netcdf(nc_path, storm_path, lon, lat, time, u, v, p,
+                          **storm_attrs):
+    """Write a CF NetCDF forcing + descriptor from explicit field arrays.
+
+    *storm_attrs* are set on the ``Storm`` before the descriptor is written.
+    """
     xr = pytest.importorskip("xarray")
     pytest.importorskip("netCDF4")
     ds = xr.Dataset(
@@ -483,6 +501,8 @@ def _write_matched_netcdf(nc_path, storm_path, lon, lat, time, u, v, p):
     s.time_offset = TIME_OFFSET
     s.file_format = "netcdf"
     s.file_paths = [nc_path]
+    for name, value in storm_attrs.items():
+        setattr(s, name, value)
     s.write(storm_path, file_format="data")
 
 
@@ -642,7 +662,12 @@ def _run_static_owi(sub, lon, lat, fields, prebuilt):
     storm_path = sub / "met.storm"
     GriddedMetForcing().to_owi(data, sub / "met.PRE", sub / "met.WIN") \
                        .write_data(storm_path)
+    return _run_last_frame(sub, storm_path, prebuilt)
 
+
+def _run_last_frame(sub, storm_path, prebuilt):
+    """Run a gridded case; return (last-frame aux, X, Y cell centers)."""
+    sub.mkdir(parents=True, exist_ok=True)
     topo_path = sub / "flat.tt3"
     _flat_topo(topo_path)
     runner = gtest.GeoClawTestRunner(sub, test_path=testdir)
@@ -651,6 +676,15 @@ def _run_static_owi(sub, lon, lat, fields, prebuilt):
     runner.write_data()
     _install_executable(runner, prebuilt)
     runner.run_code()
+
+    # GeoClaw's NaN abort ("SOLUTION ERROR") and bare ``stop`` exit with
+    # status 0, so a run that ended early shows up only as missing frames.
+    last = runner.temp_path / f"fort.q{OUTPUT_FRAMES[-1]:04d}"
+    if not last.exists():
+        written = sorted(p.name for p in runner.temp_path.glob("fort.q*"))
+        pytest.fail(f"run ended before frame {OUTPUT_FRAMES[-1]} with exit "
+                    f"status 0 (frames written: {written}); e.g. a NaN abort "
+                    f"in the forcing or a bare Fortran 'stop'.")
 
     state = solution.Solution(OUTPUT_FRAMES[-1], path=runner.temp_path,
                               read_aux=True).states[0]
@@ -695,16 +729,24 @@ def _gauss_max_error(tmp_path, h, prebuilt):
 
 @pytest.mark.regression
 @pytest.mark.storm
-def test_gridded_interp_reproduces_nodes(tmp_path, plain_xgeoclaw):
+@pytest.mark.parametrize("pad", [1, 0])
+def test_gridded_interp_reproduces_nodes(tmp_path, plain_xgeoclaw, pad):
     """Met nodes placed exactly on the cell centers must be reproduced.
 
     Bilinear interpolation is exact at its nodes.  The 2-dx stencil returns
     the average of the two neighbors instead, (f[n-1] + f[n+1]) / 2.
+
+    ``pad=1`` adds one node beyond the domain on each side, so every cell
+    center is an interior node (weight 0).  ``pad=0`` makes the met axes equal
+    the cell centers, so the last center sits on the last node and exercises
+    the weight-1 branch (theory doc W3: i = N-1, w = 1).  4.75 and 24.75 are
+    exact in binary, so center and node agree bitwise.
     """
     from clawpack.geoclaw.met.data_storms import read_owi
 
-    lon = -5.25 + 0.5 * np.arange(22)     # cell centers -4.75..4.75, plus
-    lat = 14.75 + 0.5 * np.arange(22)     # one node beyond on each side
+    n = 20 + 2 * pad                      # cell centers -4.75..4.75, plus
+    lon = -4.75 - 0.5 * pad + 0.5 * np.arange(n)    # *pad* nodes beyond on
+    lat = 15.25 - 0.5 * pad + 0.5 * np.arange(n)    # each side
     LON, LAT = np.meshgrid(lon, lat, indexing="xy")
     # Non-polynomial, so neighbor averaging is visibly wrong.
     fields = {AUX_WIND_U: 10.0 * np.sin(1.3 * LON) * np.cos(0.9 * LAT),
@@ -764,6 +806,307 @@ def test_gridded_interp_convergence(tmp_path, plain_xgeoclaw):
         rates = np.log2(e[:-1] / e[1:])
         np.testing.assert_allclose(rates, 2.0, atol=0.1,
                                    err_msg=f"aux component {comp}: {e}")
+
+
+# --- Additional PR 1 verification (theory doc gridded_met_interp_theory.md §6).
+
+def _static_fields(LON, LAT):
+    """Non-polynomial, time-constant test fields keyed by aux component."""
+    return {AUX_WIND_U: 10.0 * np.sin(1.3 * LON) * np.cos(0.9 * LAT),
+            AUX_WIND_V: -8.0 * np.cos(1.1 * LON) * np.sin(1.7 * LAT),
+            AUX_PRESSURE: AMBIENT + 3000.0 * np.sin(0.7 * LON + LAT)}
+
+
+def _write_static_netcdf(sub, lon, lat, fields, **storm_attrs):
+    """Write a time-constant CF NetCDF forcing; return the descriptor path.
+
+    NetCDF stores float64 values with no quantization, so the stored values
+    are exactly the *fields* arrays.
+    """
+    sub.mkdir(parents=True, exist_ok=True)
+    hours = np.array([0.0, 3.0, 6.0, 9.0])
+    time = TIME_OFFSET + (hours * 3600.0).astype("timedelta64[s]")
+    u, v, p = (np.ascontiguousarray(
+                   np.broadcast_to(fields[c], (len(hours),) + fields[c].shape))
+               for c in (AUX_WIND_U, AUX_WIND_V, AUX_PRESSURE))
+    storm_path = sub / "met.storm"
+    _write_matched_netcdf(sub / "met.nc", storm_path, lon, lat, time, u, v, p,
+                          **storm_attrs)
+    return storm_path
+
+
+def _bilinear_oracle(lon, lat, F, X, Y):
+    """Independent numpy bilinear interpolant of F (ny, nx) at (X, Y).
+
+    Cell index from searchsorted (a_i <= x < a_{i+1}, clamped to the last
+    cell), weights clamped to [0, 1], nested convex evaluation.
+    """
+    i = np.clip(np.searchsorted(lon, X, side="right") - 1, 0, len(lon) - 2)
+    j = np.clip(np.searchsorted(lat, Y, side="right") - 1, 0, len(lat) - 2)
+    wx = np.clip((X - lon[i]) / (lon[i + 1] - lon[i]), 0.0, 1.0)
+    wy = np.clip((Y - lat[j]) / (lat[j + 1] - lat[j]), 0.0, 1.0)
+    r0 = (1.0 - wx) * F[j, i] + wx * F[j, i + 1]
+    r1 = (1.0 - wx) * F[j + 1, i] + wx * F[j + 1, i + 1]
+    return (1.0 - wy) * r0 + wy * r1
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+@pytest.mark.netcdf
+def test_gridded_interp_nonuniform_axes(tmp_path, netcdf_xgeoclaw):
+    """Bilinear interpolation on non-uniform axes (theory doc §1.5, A1).
+
+    The met nodes are an irregular subset of the cell centers plus one node
+    beyond the domain on each side, on both axes.  Cell centers that are nodes
+    must return the stored value; every other center must match an
+    independent bilinear evaluation on the same non-uniform cells.  A search
+    that assumes uniform spacing (the current ``storm_dx = lon(2) - lon(1)``)
+    picks the wrong cells.  A Q1 field would not detect that, because any
+    bracketing rectangle reproduces Q1; a non-polynomial field does.
+    """
+    pytest.importorskip("xarray")
+    pytest.importorskip("netCDF4")
+
+    cx = -4.75 + 0.5 * np.arange(20)
+    cy = 15.25 + 0.5 * np.arange(20)
+    keep_x = [0, 1, 2, 4, 5, 8, 9, 10, 13, 15, 16, 19]
+    keep_y = [0, 3, 4, 5, 7, 8, 11, 12, 14, 17, 18, 19]
+    lon = np.concatenate([[-5.25], cx[keep_x], [5.25]])
+    lat = np.concatenate([[14.75], cy[keep_y], [25.25]])
+    assert np.ptp(np.diff(lon)) > 0 and np.ptp(np.diff(lat)) > 0
+
+    LON, LAT = np.meshgrid(lon, lat, indexing="xy")      # (ny, nx)
+    fields = _static_fields(LON, LAT)
+    storm_path = _write_static_netcdf(tmp_path, lon, lat, fields)
+    aux, X, Y = _run_last_frame(tmp_path / "run", storm_path, netcdf_xgeoclaw)
+
+    on_node = np.isin(X, lon) & np.isin(Y, lat)
+    assert on_node.sum() == len(keep_x) * len(keep_y)
+    for comp, F in fields.items():
+        expected = _bilinear_oracle(lon, lat, F, X, Y)
+        atol = 1e-8 if comp == AUX_PRESSURE else 1e-10
+        np.testing.assert_allclose(
+            aux[comp][on_node], expected[on_node], rtol=1e-12, atol=atol,
+            err_msg=f"aux component {comp}: node values not reproduced")
+        np.testing.assert_allclose(
+            aux[comp], expected, rtol=1e-12, atol=atol,
+            err_msg=f"aux component {comp}: not bilinear on non-uniform cells")
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+def test_gridded_interp_max_principle(tmp_path, plain_xgeoclaw):
+    """No overshoot: each value lies within its bracketing corners (P4).
+
+    Sharp tanh fronts on a uniform grid offset from the cell centers.
+    Bilinear interpolation with weights in [0, 1] stays within the min/max of
+    the four corners of the cell that contains the point.  A stencil wider
+    than one cell reaches past those corners and can leave the range near a
+    front.  Tolerance: a few ulps of the field scale.
+    """
+    from clawpack.geoclaw.met.data_storms import read_owi
+
+    cx = -4.75 + 0.5 * np.arange(20)
+    cy = 15.25 + 0.5 * np.arange(20)
+    lon = _phase_locked_axis(cx, 0.5)
+    lat = _phase_locked_axis(cy, 0.5)
+    LON, LAT = np.meshgrid(lon, lat, indexing="xy")
+    front = np.tanh((LON - 0.3) / 0.2) + 0.5 * np.tanh((LAT - 20.1) / 0.2)
+    fields = {AUX_WIND_U: 10.0 * front,
+              AUX_WIND_V: -6.0 * front,
+              AUX_PRESSURE: AMBIENT + 2000.0 * front}
+    aux, X, Y = _run_static_owi(tmp_path, lon, lat, fields, plain_xgeoclaw)
+
+    owi = read_owi(tmp_path / "met.PRE", tmp_path / "met.WIN")
+    stored = {AUX_WIND_U: owi.wind_u[0], AUX_WIND_V: owi.wind_v[0],
+              AUX_PRESSURE: owi.pressure[0]}
+    i = np.clip(np.searchsorted(lon, X, side="right") - 1, 0, len(lon) - 2)
+    j = np.clip(np.searchsorted(lat, Y, side="right") - 1, 0, len(lat) - 2)
+    for comp, F in stored.items():
+        corners = np.stack([F[j, i], F[j, i + 1], F[j + 1, i], F[j + 1, i + 1]])
+        tol = 8 * np.finfo(float).eps * np.abs(F).max()
+        lo, hi = corners.min(axis=0) - tol, corners.max(axis=0) + tol
+        bad = (aux[comp] < lo) | (aux[comp] > hi)
+        assert not bad.any(), (
+            f"aux component {comp}: {bad.sum()} values outside their "
+            f"bracketing corners; worst excursion "
+            f"{np.max(np.maximum(lo - aux[comp], aux[comp] - hi)):.4g}")
+
+
+def _expect_set_storm_error(capfd, sub, storm_path, prebuilt, *keywords):
+    """Run and require a non-zero exit with *keywords* in the output.
+
+    The precondition checks must stop with a non-zero status (``error stop``
+    or ``stop 1``).  A bare ``stop`` exits 0 and would let a run with broken
+    forcing look successful.
+    """
+    from clawpack.clawutil.runclaw import ClawExeError
+
+    with pytest.raises(ClawExeError):
+        _run_last_frame(sub, storm_path, prebuilt)
+    out, err = capfd.readouterr()
+    text = (out + err).lower()
+    for word in keywords:
+        assert word.lower() in text, (
+            f"expected {word!r} in the set_storm error message")
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+@pytest.mark.netcdf
+def test_set_storm_rejects_single_point_axis(tmp_path, netcdf_xgeoclaw, capfd):
+    """A crop narrower than one data spacing leaves N = 1 (theory doc A4).
+
+    Today ``spatial_interp`` then reads ``lon(2)`` out of bounds.  The check
+    in ``set_storm`` must stop with a message that names ``crop_extent``.
+    """
+    pytest.importorskip("xarray")
+    pytest.importorskip("netCDF4")
+    lon = -5.25 + 0.5 * np.arange(22)
+    lat = 14.75 + 0.5 * np.arange(22)
+    LON, LAT = np.meshgrid(lon, lat, indexing="xy")
+    # Only the node at 0.25 lies inside [0.1, 0.4].
+    storm_path = _write_static_netcdf(tmp_path, lon, lat,
+                                      _static_fields(LON, LAT),
+                                      crop_extent=[0.1, 0.4, 15.0, 25.0])
+    _expect_set_storm_error(capfd, tmp_path / "run", storm_path,
+                            netcdf_xgeoclaw, "crop_extent")
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+@pytest.mark.netcdf
+def test_set_storm_rejects_descending_longitude(tmp_path, netcdf_xgeoclaw,
+                                                capfd):
+    """Descending longitude must be rejected (theory doc A4).
+
+    Only latitude is flipped at read time.  With descending longitude the
+    data extent is inverted, so today no cell is "inside" and the run silently
+    gets no forcing.
+    """
+    pytest.importorskip("xarray")
+    pytest.importorskip("netCDF4")
+    lon = 5.25 - 0.5 * np.arange(22)
+    lat = 14.75 + 0.5 * np.arange(22)
+    LON, LAT = np.meshgrid(lon, lat, indexing="xy")
+    storm_path = _write_static_netcdf(tmp_path, lon, lat,
+                                      _static_fields(LON, LAT))
+    _expect_set_storm_error(capfd, tmp_path / "run", storm_path,
+                            netcdf_xgeoclaw, "longitude", "strictly increasing")
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+@pytest.mark.netcdf
+@pytest.mark.parametrize("crop", [None, [-5.0, 5.0, 15.0, 25.0]],
+                         ids=["no_crop", "crop_across_seam"])
+def test_set_storm_rejects_lon_wrap_seam(tmp_path, netcdf_xgeoclaw, capfd,
+                                         crop):
+    """A 0-360 file wrapped to [-180, 180] is non-monotone across the seam.
+
+    ``lon_wrap = 360`` maps 180.5..359.5 to -179.5..-0.5 in place, so the
+    axis reads 0..180, -179.5..-0.5.  With no crop, or a crop that straddles
+    0, that axis reaches ``spatial_interp``.  The check must stop and name
+    ``lon_wrap`` (theory doc §5.4, §7 Q3).
+    """
+    pytest.importorskip("xarray")
+    pytest.importorskip("netCDF4")
+    lon = 0.5 * np.arange(720)                       # 0 .. 359.5
+    lat = 14.75 + 0.5 * np.arange(22)
+    LON, LAT = np.meshgrid(lon, lat, indexing="xy")
+    attrs = {} if crop is None else {"crop_extent": crop}
+    storm_path = _write_static_netcdf(tmp_path, lon, lat,
+                                      _static_fields(LON, LAT), **attrs)
+    assert "lon_wrap       = 360" in storm_path.read_text()
+    _expect_set_storm_error(capfd, tmp_path / "run", storm_path,
+                            netcdf_xgeoclaw, "lon_wrap")
+
+
+# --- Legacy interpolation switch (theory doc §5.5; v5.15.1, removed in v5.16).
+
+def _tiny_owi_forcing(sub):
+    """A minimal OWI-backed GriddedMetForcing, ready to write a descriptor."""
+    from clawpack.geoclaw.met.data_storms import OWIData
+    from clawpack.geoclaw.met.gridded import GriddedMetForcing
+
+    sub.mkdir(parents=True, exist_ok=True)
+    lon = np.linspace(-6.0, 6.0, 5)
+    lat = np.linspace(14.0, 26.0, 5)
+    hours = np.array([0.0, 3.0])
+    time = TIME_OFFSET + (hours * 3600.0).astype("timedelta64[s]")
+    z = np.zeros((len(hours), len(lat), len(lon)))
+    data = OWIData(time=time, longitude=lon, latitude=lat,
+                   wind_u=z, wind_v=z, pressure=z + AMBIENT)
+    return GriddedMetForcing().to_owi(data, sub / "met.PRE", sub / "met.WIN")
+
+
+def _spatial_interp_code(descriptor):
+    """The integer on the line after y_shift, which must be the switch line."""
+    lines = descriptor.read_text().splitlines()
+    k = next(n for n, line in enumerate(lines) if "y_shift" in line)
+    assert "spatial interp" in lines[k + 1].lower(), lines[k + 1]
+    return int(lines[k + 1].partition("#")[0])
+
+
+@pytest.mark.storm
+def test_spatial_interp_setting(tmp_path):
+    """``spatial_interp``: default, validation, warning, file line, round trip.
+
+    Python only; no build.  The descriptor line sits right after y_shift
+    because the Fortran reads these lines by position.
+    """
+    from clawpack.geoclaw.met.gridded import GriddedMetForcing
+
+    forcing = _tiny_owi_forcing(tmp_path / "default")
+    assert forcing.spatial_interp == "bilinear"
+    forcing.write_data(tmp_path / "default.storm")
+    assert _spatial_interp_code(tmp_path / "default.storm") == 1
+    assert GriddedMetForcing.read_data(
+        tmp_path / "default.storm").spatial_interp == "bilinear"
+
+    forcing = _tiny_owi_forcing(tmp_path / "legacy")
+    forcing.spatial_interp = "legacy"
+    with pytest.warns(FutureWarning, match="legacy"):
+        forcing.write_data(tmp_path / "legacy.storm")
+    assert _spatial_interp_code(tmp_path / "legacy.storm") == 0
+    assert GriddedMetForcing.read_data(
+        tmp_path / "legacy.storm").spatial_interp == "legacy"
+
+    forcing = _tiny_owi_forcing(tmp_path / "bad")
+    with pytest.raises(ValueError, match="spatial_interp"):
+        forcing.spatial_interp = "nearest"
+        forcing.write_data(tmp_path / "bad.storm")
+
+    # The Storm facade delegates the setting like x_shift / y_shift.
+    s = storm.Storm()
+    s.spatial_interp = "legacy"
+    assert s.spatial_interp == "legacy"
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+def test_legacy_spatial_interp_owi_golden(tmp_path, plain_xgeoclaw):
+    """``spatial_interp='legacy'`` reproduces the pre-fix OWI golden.
+
+    ``aux_owi_legacy.txt`` is the OWI golden as it stood before PR 1.  An
+    exact match shows the legacy path is the old code, not a near copy.
+    """
+    with pytest.warns(FutureWarning):
+        aux = _run_case(tmp_path, "owi", plain_xgeoclaw,
+                        storm_attrs={"spatial_interp": "legacy"})
+    _check_aux(aux, "owi_legacy")
+
+
+@pytest.mark.storm
+@pytest.mark.netcdf
+def test_legacy_spatial_interp_netcdf_golden(tmp_path, netcdf_xgeoclaw):
+    """``spatial_interp='legacy'`` reproduces the pre-fix netCDF golden."""
+    pytest.importorskip("xarray")
+    pytest.importorskip("netCDF4")
+    with pytest.warns(FutureWarning):
+        aux = _run_case(tmp_path, "data", netcdf_xgeoclaw,
+                        storm_attrs={"spatial_interp": "legacy"})
+    _check_aux(aux, "data_legacy")
 
 
 if __name__ == "__main__":

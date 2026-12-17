@@ -230,8 +230,11 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
 - [x] Rebased onto `main` @ `a419e353`; tests re-verified (2026-12-16).
 - [x] Theory, floating-point requirements and algorithms
   (`gridded_met_interp_theory.md`), for review.
-- [ ] Extra tests from the theory doc §6: last-node (w = 1), non-uniform
-  netCDF axis, maximum principle, precondition failures, legacy switch.
+- [x] Extra tests from the theory doc §6 (2026-12-16), all red on `main` for
+  the intended reason: last-node (w = 1), non-uniform netCDF axes, maximum
+  principle, `set_storm` preconditions (3 cases), legacy switch (Python
+  setting + `*_legacy.txt` goldens). Finding: on `main`, non-uniform axes and
+  a one-node crop give NaN forcing and a NaN abort that exits 0.
 - [ ] PR 1 implementation (maintainer).
 - [ ] Unsupported-layout visibility (theory doc §1.6), outside PR 1: Python
   write-time check for 2-D coordinates / mismatched field shapes, and the

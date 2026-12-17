@@ -538,11 +538,18 @@ procedure check_axes(a, Nx, b, Ny)
 
 * `not (a(k+1) > a(k))` rather than `a(k+1) <= a(k)`, so a NaN coordinate also
   fails.
+* **Exit non-zero** (`error stop` or `stop 1`). A bare `stop` exits with status
+  0, as does GeoClaw's NaN abort, so a test harness (or a batch script) cannot
+  tell the run failed. The existing bare `stop`s in `set_storm` have the same
+  problem; changing them is out of scope here.
+* Name `lon_wrap` in the longitude message when `lon_wrap = 360`. The default
+  is 180 and is logged for every netCDF file, so "when set" means 360.
 * Cost: $O(N_x + N_y)$, once per run.
 * Behaviour change on **malformed input only**. Cases that are currently
   silently wrong and will now stop with a message:
   * A crop narrower than one data spacing ($N = 1$). Today this reads `lon(2)`
-    out of bounds.
+    out of bounds; in the test it produces NaN forcing and a NaN abort that
+    exits 0.
   * Descending longitude. Today `ext` is inverted, so `point_in_rectangle` is
     always false and no forcing is applied, without a warning.
   * `lon_wrap = 360` on a global 0–360 file with no crop, or with a crop that
@@ -621,18 +628,20 @@ cheap and should be added.
 
 Existing tests are in `tests/regression/met_forcing/test_met_forcing_aux.py`
 (OWI harness `_build_run_gridded`, time-constant fields). On `main` @ `a419e353`
-the five `test_gridded_interp_*` tests fail and the other nine pass.
+plus the tests below: 24 tests, 15 fail as intended, the other nine pass.
+`_run_last_frame` fails with a clear message when a run ends early with status
+0 (NaN abort or bare `stop`), instead of an unreadable-output error.
 
 | Property | Test | Status |
 |---|---|---|
 | P1 + W1–W3 (node reproduction) | `test_gridded_interp_reproduces_nodes`: nodes on cell centers, non-polynomial field, `rtol=1e-12` | exists, red |
-| P1 at the **last** node ($w = 1$, W3) | **not covered today.** The node test pads one node beyond the domain on each side, so every cell center is an interior node ($w = 0$). Proposed: parametrize it with `pad ∈ {1, 0}`. With `pad = 0` the met axes equal the cell centers, so $x = a_N = 4.75$ (exact in binary, and `point_in_rectangle` is inclusive, ramp = 1 with no crop) exercises $i = N-1$, $w = 1$ | **proposed** |
+| P1 at the **last** node ($w = 1$, W3) | `test_gridded_interp_reproduces_nodes[0]`: `pad = 0`, so the met axes equal the cell centers and $x = a_N = 4.75$ (exact in binary; `point_in_rectangle` is inclusive; ramp = 1 with no crop) exercises $i = N-1$, $w = 1$. `[1]` is the original padded case | exists, red |
 | §3.4 bound | `test_gridded_interp_error_bound[h]`, $h = 1, \tfrac12, \tfrac14$; target about 0.70–0.72 of the bound | exists, red |
 | Order 2 with the smaller constant | `test_gridded_interp_convergence`; target rates about 1.97, 2.00 | exists, red |
-| Non-uniform axis (A1 correctness) | **new:** netCDF forcing with uneven spacing, nodes on a non-uniform subset of cell centers, non-polynomial field, node reproduction plus the local bound | **proposed** |
-| P4 (no overshoot) | **new:** step-like field; assert aux within the corner min/max to a few ulps | proposed (cheap) |
-| A4 preconditions | **new:** run with a too-narrow crop and with descending longitude; assert a non-zero exit and the message | proposed |
-| A5 legacy | **new:** `spatial_interp='legacy'` reproduces the `*_legacy.txt` goldens; bad value → `ValueError`; `'legacy'` → `FutureWarning` | proposed |
+| Non-uniform axis (A1 correctness) | `test_gridded_interp_nonuniform_axes`: netCDF, nodes on an irregular subset of cell centers (both axes), non-polynomial field; node values exact and every cell equal to an independent numpy bilinear evaluation, `rtol=1e-12`. On `main` the run ends in a NaN abort (exit 0) | exists, red |
+| P4 (no overshoot) | `test_gridded_interp_max_principle`: tanh fronts on an offset OWI grid; aux within the bracketing corners' min/max ± 8 ulps. On `main`: 99 cells outside, worst 7.4 m/s | exists, red |
+| A4 preconditions | `test_set_storm_rejects_single_point_axis` (message names `crop_extent`), `_descending_longitude` (`longitude`, `strictly increasing`), `_lon_wrap_seam[no_crop, crop_across_seam]` (`lon_wrap`); each requires a non-zero exit | exist, red |
+| A5 legacy | `test_spatial_interp_setting` (Python only: default, file line right after y_shift, round trip, `ValueError`, `FutureWarning`, `Storm` delegate); `test_legacy_spatial_interp_{owi,netcdf}_golden` against `aux_{owi,data}_legacy.txt` (copies of the pre-fix goldens) | exist, red |
 | Pinned behaviour | crop/ramp, latitude flip, shift, OWI↔netCDF equivalence tests pass unchanged | exist, green |
 | Goldens | regenerate `aux_data.txt`, `aux_owi.txt` (`GEOCLAW_REGEN=1`); record the max abs/rel change per field; parametric goldens must not move | after PR 1 |
 
