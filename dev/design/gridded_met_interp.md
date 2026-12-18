@@ -255,7 +255,18 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
   Characterization descriptors regenerated (one added line each). Both
   `*_legacy.txt` goldens reproduced exactly; `test_spatial_interp_setting`
   passes.
-- [ ] PR 1 goldens regenerated + change summary.
+- [x] PR 1 goldens regenerated (2026-12-18, on `1ec8cc9a`): only `aux_owi.txt`
+  and `aux_data.txt` change; the `*_legacy`, Holland and Willoughby goldens are
+  byte-identical. 24/24 tests in `test_met_forcing_aux.py` pass. Change, per
+  forced frame (3 h and 6 h, 400 cells; frame 0 is ambient in both):
+
+  | field | peak, old -> new | max abs change | RMS change |
+  |---|---|---|---|
+  | wind_u, wind_v | 15.0 -> 16.3 m/s (+8.3%) | 1.6 m/s | 0.36 m/s |
+  | pressure anomaly | 5450 -> 5785 Pa (+6.1%) | 337 Pa | 63 Pa |
+
+  Every forced cell changes. Peaks rise because the old 2Δ stencil averaged
+  them with their neighbours; OWI and netCDF give the same numbers.
 - [ ] PR 2 implementation + round-off equivalence + profile.
 - [ ] Follow-up, outside PR 1: time-matching tolerance. `TRACKING_TOLERANCE =
   1e-10_wp` (gridded) and `1d-10` (parametric) are absolute tolerances in
