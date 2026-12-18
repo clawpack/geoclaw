@@ -12,8 +12,14 @@
 ! ==============================================================================
 module gridded_met_forcing_module
 
+    use, intrinsic :: iso_fortran_env, only: real64
+    
     implicit none
+
     save
+
+    ! Precision definition
+    integer, parameter :: wp = real64      ! working precision
 
     logical, private :: module_setup = .false.
     logical, private :: DEBUG = .false.
@@ -64,9 +70,14 @@ module gridded_met_forcing_module
     ! domain.  Zero = no shift.
     real(kind=8) :: x_shift, y_shift
 
+    ! Spatial interpolation scheme, read from the line after y_shift:
+    !   1 = bilinear on the bracketing data cell (default)
+    !   0 = legacy 2-dx stencil (deprecated; removed in v5.16)
+    integer :: interp_code
+
     ! Time tracking tolerance allowance - allows for the beginning of the storm
     ! track to be close to but not equal the start time of the simulation
-    real(kind=8), parameter :: TRACKING_TOLERANCE = 1d-10
+    real(kind=wp), parameter :: TRACKING_TOLERANCE = 1e-10_wp
 
 contains
 
@@ -163,6 +174,21 @@ contains
             write(log_unit, "('x_shift = ',d16.8)") x_shift
             write(log_unit, "('y_shift = ',d16.8)") y_shift
 
+            ! Spatial interpolation scheme (1 bilinear, 0 legacy).
+            read(data_unit, *) interp_code
+            select case(interp_code)
+                case(1)
+                    write(log_unit, *) "spatial_interp = bilinear"
+                case(0)
+                    write(log_unit, *) "spatial_interp = legacy (deprecated)"
+                    print *, "WARNING: spatial_interp = 'legacy' is deprecated", &
+                             " and will be removed in v5.16."
+                case default
+                    print *, "ERROR: unknown spatial_interp code ", interp_code
+                    print *, "  expected 1 (bilinear) or 0 (legacy)."
+                    stop 1
+            end select
+
             if (DEBUG) then
                 print "('time_offset = ',a)", storm%time_offset
                 print "('Format = ',i2)", file_format
@@ -170,6 +196,7 @@ contains
             end if
 
             ! Format specific
+            lon_wrap = 180
             select case(file_format)
                 case(1) ! ASCII/OWI
                     read(data_unit, *)
@@ -514,6 +541,10 @@ contains
                 end if
             end if
 
+            ! Preconditions of spatial_interp (theory doc A4), checked on the
+            ! axes it will see: after wrap, shift, crop and the lat flip.
+            call check_axes(storm%longitude, storm%latitude, lon_wrap)
+
             ! Stretch (>1) or compress (<1) the time axis relative to the
             ! first time step (anchor), for both ASCII/OWI and NetCDF paths.
             ! No-op when scale is 1.0.
@@ -598,6 +629,60 @@ contains
         end if
 
     end subroutine crop_indices
+
+
+    ! === check_axes ===========================================================
+    ! Stop with a non-zero exit status unless both axes have at least two
+    ! points and are strictly increasing (theory doc A1, A2, Algorithm A4).
+    ! The comparison is written as .not. (a(k+1) > a(k)) so that a NaN
+    ! coordinate also fails.  Exits with stop 1, not a bare stop, so a test
+    ! harness or batch script sees the failure.
+    subroutine check_axes(lon, lat, lon_wrap)
+
+        implicit none
+
+        real(kind=wp), intent(in) :: lon(:), lat(:)
+        integer, intent(in) :: lon_wrap
+
+        integer :: k
+
+        if (size(lon) < 2 .or. size(lat) < 2) then
+            print *, "ERROR: gridded met forcing needs at least 2 points on", &
+                     " each axis after cropping."
+            print *, "  Nx = ", size(lon), ", Ny = ", size(lat)
+            print *, "  Widen crop_extent to span at least one data spacing", &
+                     " in each direction."
+            stop 1
+        end if
+
+        do k = 1, size(lon) - 1
+            if (.not. (lon(k + 1) > lon(k))) then
+                print *, "ERROR: gridded met forcing longitude must be", &
+                         " strictly increasing after wrap/shift/crop."
+                print *, "  lon(k) = ", lon(k), ", lon(k+1) = ", lon(k + 1), &
+                         " at k = ", k
+                if (lon_wrap == 360) then
+                    print *, "  lon_wrap = 360 maps longitudes above 180 to", &
+                             " negative values in place; a global 0..360", &
+                             " file, or a crop_extent across the 0/360 seam,", &
+                             " is not monotone after that mapping. Regrid", &
+                             " to -180..180 in preprocessing."
+                end if
+                stop 1
+            end if
+        end do
+
+        do k = 1, size(lat) - 1
+            if (.not. (lat(k + 1) > lat(k))) then
+                print *, "ERROR: gridded met forcing latitude must be", &
+                         " strictly increasing after shift/crop/flip."
+                print *, "  lat(k) = ", lat(k), ", lat(k+1) = ", lat(k + 1), &
+                         " at k = ", k
+                stop 1
+            end if
+        end do
+
+    end subroutine check_axes
 
 
     ! === read_OWI_ASCII_header ================================================
@@ -996,76 +1081,146 @@ contains
 
     end subroutine interp_time
 
-
-    ! === spatial_intrp ========================================================
-    ! Spatially interpolate interp_array onto (x,y) point
-    pure real(kind=8) function spatial_interp(storm, x, y, interp_array) result(value)
+    ! === spatial_interp ========================================================
+    ! pure function bracket(real a(:), int N, real x) -> int i
+    !   Find index for enclosing interval 
+    !   Pre:  For N >= 2, a strictly increasing (A1, A2); x finite (A3)
+    !   Post: 1 <= i <= N - 1 and
+    !           a(i) <= x < a(i+1)    if a(1) <= x < a(N)
+    !           i = 1                 if x < a(1)
+    !           i = N - 1             if x >= a(N)
+    pure integer function bracket(a, N, x) result(i)
 
         implicit none
 
-        ! Subroutine I/O
-        type(gridded_met_forcing_type), intent(in) :: storm
-        real(kind=8), intent(in) :: x, y, interp_array(size(storm%longitude),  &
-                                                       size(storm%latitude))
+        ! Input
+        real(kind=wp), intent(in) :: a(:), x
+        integer, intent(in) :: N
+        ! Local
+        integer :: lo, hi, mid
 
-        ! Local storage
-        real(kind=8) :: q11, q12, q21, q22
-        real(kind=8) :: llon, llat, ulon, ulat
-        real(kind=8) :: storm_dx, storm_dy ! initial wind field dx and dy
+        lo = 1
+        hi = N
+        do while (hi - lo > 1)
+            mid = lo + (hi - lo) / 2
+            if (a(mid) <= x) then
+                lo = mid
+            else
+                hi = mid
+            end if
+        end do
+        i = lo
+
+    end function bracket
+
+    ! pure function weight(real a(:), int i, real x) -> real W
+    !   Compute the weight from coordinates a inside of interval i at point x
+    pure real(kind=wp) function weight(a, i, x) result(w)
+
+        implicit none
+
+        ! Input
+        real(kind=wp), intent(in) :: a(:), x
+        integer, intent(in) :: i
+
+        w = (x - a(i)) / (a(i+1) - a(i))
+        w = min(1.0_wp, max(0.0_wp, w))   ! constant extrap outside of [a(1), a(N)]
+
+    end function weight
+
+    ! pure function spatial_interp(gridded_met_forcing_type storm, real x, real y, real interp_array(:, :)) -> value(:, :)
+    !   Spatially interpolate interp_array onto (x,y) point
+    pure real(kind=wp) function spatial_interp(storm, x, y, interp_array) result(value)
+
+        implicit none
+
+        ! Input
+        type(gridded_met_forcing_type), intent(in) :: storm
+        real(kind=wp), intent(in) :: x, y, interp_array(size(storm%longitude),  &
+                                                       size(storm%latitude))
+        ! Local
+        real(kind=wp) :: wx, wy, r0, r1
+        integer :: Nx, Ny, i, j
+
+        ! *** LEGACY - Deprecated in 5.16 ***
+        real(kind=wp) :: q11, q12, q21, q22
+        real(kind=wp) :: llon, llat, ulon, ulat
+        real(kind=wp) :: storm_dx, storm_dy ! initial wind field dx and dy
         integer :: xidx_low, xidx_high, yidx_low, yidx_high
 
-        ! Get the data resolution
-        storm_dx = storm%longitude(2) - storm%longitude(1)
-        storm_dy = storm%latitude(2) - storm%latitude(1)
+        if (interp_code == 1) then
+            Nx = size(storm%longitude)
+            Ny = size(storm%latitude)
 
-        ! Add a edge case handling that reflects the boundary
-        if (x < minval(storm%longitude) .or. x > maxval(storm%longitude) .or. &
-            y < minval(storm%latitude) .or. y > maxval(storm%latitude)) then
-                ! Set safe defaults in case of out-of-bounds
-                xidx_low = 1
-                xidx_high = 1
-                yidx_low = 1
-                yidx_high = 1
+            i = bracket(storm%longitude, Nx, x)
+            j = bracket(storm%latitude, Ny, y)
+            wx = weight(storm%longitude, i, x)
+            wy = weight(storm%latitude, j, y)
 
-                if (x < minval(storm%longitude)) then
+            ! Nested convex combinations, exact when wx and wy are 0 or 1
+            r0 = (1.0_wp - wx) * interp_array(i, j    ) + wx * interp_array(i + 1, j    )
+            r1 = (1.0_wp - wx) * interp_array(i, j + 1) + wx * interp_array(i + 1, j + 1)
+            value = (1.0_wp - wy) * r0  + wy * r1
+        
+        ! *** LEGACY - Deprecated in 5.16 ***
+        else if (interp_code == 0) then
+
+            ! Get the data resolution
+            storm_dx = storm%longitude(2) - storm%longitude(1)
+            storm_dy = storm%latitude(2) - storm%latitude(1)
+
+            ! Add a edge case handling that reflects the boundary
+            if (x < minval(storm%longitude) .or. x > maxval(storm%longitude) .or. &
+                y < minval(storm%latitude) .or. y > maxval(storm%latitude)) then
+                    ! Set safe defaults in case of out-of-bounds
                     xidx_low = 1
                     xidx_high = 1
-                elseif (x > maxval(storm%longitude)) then
-                    xidx_low = size(storm%longitude)
-                    xidx_high = size(storm%longitude)
-                endif
-                if (y < minval(storm%latitude)) then
                     yidx_low = 1
                     yidx_high = 1
-                elseif (y > maxval(storm%latitude)) then
-                    yidx_low = size(storm%latitude)
-                    yidx_high = size(storm%latitude)
-                endif
 
-                value = interp_array(xidx_low, yidx_low)
+                    if (x < minval(storm%longitude)) then
+                        xidx_low = 1
+                        xidx_high = 1
+                    elseif (x > maxval(storm%longitude)) then
+                        xidx_low = size(storm%longitude)
+                        xidx_high = size(storm%longitude)
+                    endif
+                    if (y < minval(storm%latitude)) then
+                        yidx_low = 1
+                        yidx_high = 1
+                    elseif (y > maxval(storm%latitude)) then
+                        yidx_low = size(storm%latitude)
+                        yidx_high = size(storm%latitude)
+                    endif
 
-        else
-            call find_nearest(storm, x - storm_dx, y - storm_dy, llon, llat,  xidx_low, yidx_low)
-            call find_nearest(storm, x + storm_dx, y + storm_dy, ulon, ulat,  xidx_high, yidx_high)
-            ! Find the values at the corners
-            q11 = interp_array(xidx_low, yidx_low)
-            q12 = interp_array(xidx_low, yidx_high)
-            q21 = interp_array(xidx_high, yidx_low)
-            q22 = interp_array(xidx_high, yidx_high)
+                    value = interp_array(xidx_low, yidx_low)
 
-            ! Calculate the value at the center of the box using bilinear interpolation
-            value = (q11 * (ulon - x) * (ulat - y) + &
-                     q21 * (x - llon) * (ulat - y) + &
-                     q12 * (ulon - x) * (y - llat) + &
-                     q22 * (x - llon) * (y - llat)) / ((ulon - llon) * (ulat - llat) + 0.00)
+            else
+                call find_nearest(storm, x - storm_dx, y - storm_dy, llon, llat,  xidx_low, yidx_low)
+                call find_nearest(storm, x + storm_dx, y + storm_dy, ulon, ulat,  xidx_high, yidx_high)
+                ! Find the values at the corners
+                q11 = interp_array(xidx_low, yidx_low)
+                q12 = interp_array(xidx_low, yidx_high)
+                q21 = interp_array(xidx_high, yidx_low)
+                q22 = interp_array(xidx_high, yidx_high)
 
-        end if
+                ! Calculate the value at the center of the box using bilinear interpolation
+                value = (q11 * (ulon - x) * (ulat - y) + &
+                        q21 * (x - llon) * (ulat - y) + &
+                        q12 * (ulon - x) * (y - llat) + &
+                        q22 * (x - llon) * (y - llat)) / ((ulon - llon) * (ulat - llat) + 0.0_wp)
 
+            end if
+        
+        end if ! Note that we should not have to put an else here as this is 
+               ! handled fully in set_storm
     end function spatial_interp
 
     ! === find_nearest =========================================================
     ! Finds nearest value to x and y for interpolation points. Finds the nearest
     ! actual point to the patch values using minimum distance
+    !
+    ! *** LEGACY *** Will be removed in v 5.16 in favor of bilinear interp
     pure subroutine find_nearest(storm, x, y, lon, lat,  xidx, yidx)
         implicit none
         ! Subroutine I/O

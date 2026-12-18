@@ -235,10 +235,34 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
   principle, `set_storm` preconditions (3 cases), legacy switch (Python
   setting + `*_legacy.txt` goldens). Finding: on `main`, non-uniform axes and
   a one-node crop give NaN forcing and a NaN abort that exits 0.
-- [ ] PR 1 implementation (maintainer).
+- [x] PR 1 implementation (maintainer, 2026-12-18): `bracket`, `weight` and
+  the nested bilinear branch of `spatial_interp`, in working precision
+  `wp = real64` from `iso_fortran_env` (plain `integer` indices). Measured:
+  error / bound = 0.700, 0.717, 0.716 at h = 1, 1/2, 1/4 and rates 1.965,
+  2.002 for all three aux components, matching the prediction above.
+- [x] `set_storm` preconditions (theory doc A4, 2026-12-18): `check_axes`
+  after the lat flip; N >= 2 and strictly increasing axes, `lon_wrap`
+  named when it is 360, `stop 1` on failure. All four `set_storm` tests
+  pass; 22 of 24 in `test_met_forcing_aux.py` pass, the remaining two
+  being the bilinear goldens awaiting regeneration.
 - [ ] Unsupported-layout visibility (theory doc §1.6), outside PR 1: Python
   write-time check for 2-D coordinates / mismatched field shapes, and the
   user-docs table (`met_forcing_docs_plan.md` item B).
-- [ ] Legacy switch plumbing (Python + Fortran dispatch) and `*_legacy.txt` goldens.
+- [x] Legacy switch plumbing (2026-12-17): `GriddedMetForcing.spatial_interp`
+  (`'bilinear'` | `'legacy'`, `FutureWarning` on write), `Storm` delegate,
+  descriptor line after `y_shift`, `interp_code` read and checked in
+  `set_storm` (`stop 1` on an unknown code), dispatch in `spatial_interp`.
+  Characterization descriptors regenerated (one added line each). Both
+  `*_legacy.txt` goldens reproduced exactly; `test_spatial_interp_setting`
+  passes.
 - [ ] PR 1 goldens regenerated + change summary.
 - [ ] PR 2 implementation + round-off equivalence + profile.
+- [ ] Follow-up, outside PR 1: time-matching tolerance. `TRACKING_TOLERANCE =
+  1e-10_wp` (gridded) and `1d-10` (parametric) are absolute tolerances in
+  seconds. Above |t| ~ 5e5 s they are already below one ulp, so they act as
+  exact equality; `epsilon(1.0_wp)` is dimensionless and is not a drop-in
+  replacement. Preferred: a relative test in both modules,
+  `abs(t - t0) <= TIME_RTOL * max(1, |t|, |t0|)` with `TIME_RTOL` a small
+  multiple of `epsilon(1.0_wp)`, so it follows `wp`. Related: a
+  codebase-wide working-precision module (with Randy), which would replace
+  the module-local `wp`.
