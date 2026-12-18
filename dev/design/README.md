@@ -34,6 +34,11 @@ lost. Several of these docs *were* lost that way (they lived in a gitignored
 
 ## Contents
 
+Release change lists live next door in `dev/release_notes/`, one file per
+upcoming release (e.g. `v5.15.1.md`), updated in the same PR as each
+user-visible change and copied into the `clawpack/doc` release notes at
+release time.
+
 - `met\_forcing\_refactor.md` — design record for the surge→met object-model + Fortran
   rename refactor (**\*\*complete\*\***; recovered verbatim from git).
 - `met\_forcing\_docs\_plan.md` — documentation/transition-guide/tutorial plan
