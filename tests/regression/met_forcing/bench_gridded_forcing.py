@@ -13,6 +13,14 @@ interpolation on every patch call; for 'legacy', also the O(N) search per
 cell).  After PR 2 the cost should no longer depend on the data grid, so the
 excess should drop to about zero.
 
+Runs are interleaved: each repeat makes one pass over every (scheme, spacing)
+case in a shuffled order, and the best of the repeats is kept per case, so
+drift during the session (thermal state, background load) spreads over all
+cases instead of landing on one.  Bilinear also runs at 0.125 and 0.1 deg data,
+where the full-field time interpolation of PR 1 is large enough to measure
+above run-to-run noise; legacy stops at 0.25 deg because its per-cell search
+makes finer spacings take minutes per run.
+
 Not collected by pytest.  Usage:
 
     python bench_gridded_forcing.py [--exe PATH] [--repeat 3] [--out results.json]
@@ -42,8 +50,9 @@ from test_met_forcing_aux import TIME_OFFSET, _flat_topo   # noqa: E402
 NUM_CELLS = 200              # 0.05 deg cells on the [-5,5]x[15,25] domain
 MAX1D = 40                   # 5x5 level-1 patches
 MET_EXTENT = (-35.0, 35.0, 0.0, 40.0)     # met data well beyond the domain
-RESOLUTIONS = (0.25, 0.5, 1.0, 1.5)
-SCHEMES = ("bilinear", "legacy")
+RESOLUTIONS = {"bilinear": (0.1, 0.125, 0.25, 0.5, 1.0, 1.5),
+               "legacy": (0.25, 0.5, 1.0, 1.5)}
+SCHEMES = tuple(RESOLUTIONS)
 
 
 def write_forcing(sub, h, scheme):
@@ -90,6 +99,8 @@ def main():
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--schemes", nargs="+", default=list(SCHEMES))
+    ap.add_argument("--seed", type=int, default=0,
+                    help="seed for the per-repeat shuffle of the run order")
     args = ap.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="met_bench_"))
@@ -107,7 +118,7 @@ def main():
 
     results = []
     for scheme in args.schemes:
-        for h in RESOLUTIONS:
+        for h in RESOLUTIONS[scheme]:
             sub = work / f"{scheme}_{h}"
             sub.mkdir()
             topo = sub / "flat.tt3"
@@ -118,12 +129,24 @@ def main():
                             storm_path=str(storm_path), num_cells=NUM_CELLS,
                             max1d=MAX1D)
             runner.write_data()
-            times = [run_once(sub, exe) for _ in range(args.repeat)]
             results.append({"scheme": scheme, "h": h, "nlon": nlon,
-                            "nlat": nlat, "wall_s": min(times),
-                            "all_wall_s": times})
-            print(f"{scheme:8s} h={h:<5} N={nlon}+{nlat:<4} "
-                  f"wall={min(times):7.2f} s", flush=True)
+                            "nlat": nlat, "dir": sub, "all_wall_s": []})
+
+    rng = np.random.default_rng(args.seed)
+    for k in range(args.repeat):
+        for i in rng.permutation(len(results)):
+            r = results[i]
+            r["all_wall_s"].append(run_once(r["dir"], exe))
+        print(f"pass {k + 1}/{args.repeat} done", flush=True)
+
+    for r in results:
+        times = r.pop("all_wall_s")
+        del r["dir"]
+        r["wall_s"] = min(times)
+        r["spread_s"] = max(times) - min(times)
+        r["all_wall_s"] = times
+        print(f"{r['scheme']:8s} h={r['h']:<5} N={r['nlon']}+{r['nlat']:<4} "
+              f"wall={r['wall_s']:7.2f} s  (spread {r['spread_s']:.2f} s)")
 
     # Two cost models: O(N_lon + N_lat) per cell (a linear search, as in the
     # legacy path) and O(N_lon * N_lat) per patch call (full-field time
@@ -155,7 +178,8 @@ def main():
         args.out.write_text(json.dumps({
             "commit": commit, "dirty": dirty, "machine": platform.platform(),
             "processor": platform.processor(), "num_cells": NUM_CELLS,
-            "max1d": MAX1D, "met_extent": MET_EXTENT, "results": results,
+            "max1d": MAX1D, "met_extent": MET_EXTENT, "repeat": args.repeat,
+            "seed": args.seed, "results": results,
             "fits": fits}, indent=2))
 
 

@@ -1,9 +1,9 @@
 # Gridded met forcing — spatial interpolation fix
 
-*Status: **PR 1 tests in place (red on `main`); theory and algorithms written up
-for review; fix not implemented**. Branch `met-interp-bilinear`, rebased and
-re-verified against `main` @ `a419e353` (2026-12-16: 5 `test_gridded_interp_*`
-red, other 9 green).*
+*Status: **PR 1 (bilinear fix, `spatial_interp` switch, `set_storm` axis
+checks) implemented and verified; PR 2 plan decided, invariance tests and PR 1
+baseline profile in place; PR 2 implementation pending**. Branch
+`met-interp-bilinear` @ `0f4b09b6` (2026-12-18); upstream PR not yet opened.*
 
 The mathematics, floating-point requirements and pseudocode for PR 1 (and the
 constraints they place on PR 2) are in
@@ -216,9 +216,10 @@ Tests go in first and pass on PR 1, which is the reference.
 * **Time-varying forcing between data times**, so the block time
   interpolation is checked away from nodes.
 * **OpenMP.** An OpenMP build on ≥ 2 threads matches the serial run.
-* Before/after profile on a short 0.25° case, reporting the share of time in
-  `set_data_fields` and the wall-time change. This confirms or refutes the
-  55% inference.
+* Before/after profile with `bench_gridded_forcing.py` (data spacings
+  0.1°–1.5°), reporting the data-grid-dependent excess and the wall-time
+  change. Baseline under Progress. The derecho3 55% inference is checked on
+  the legacy column; PR 2 is judged on the bilinear excess at 0.1°.
 
 ## Open questions
 
@@ -302,24 +303,41 @@ Tests go in first and pass on PR 1, which is the reference.
   between data times is covered by these and the goldens: `b4step2` sets the
   forcing at the start of each step, so frames 1 and 2 hold aux from the
   start of the last step before the output time, between data times.
-- [x] PR 1 baseline profile (2026-12-18, `d28a585f`, Apple M5, gfortran 16.2,
-  serial, no `-O` flags): `tests/regression/met_forcing/bench_gridded_forcing.py`,
-  200×200 cells (0.05°), `max1d = 40`, 6 h, moving-vortex OWI data over
-  70°×40°, best of 3.
+- [x] PR 1 baseline profile (2026-12-18, PR 1 Fortran at `0f4b09b6`, Apple
+  M5, gfortran 16.2, serial, no `-O` flags):
+  `tests/regression/met_forcing/bench_gridded_forcing.py`, 200×200 cells
+  (0.05°), `max1d = 40`, 6 h, moving-vortex OWI data over 70°×40°. Runs are
+  interleaved (each of 3 passes visits every case in a shuffled order) and the
+  best of 3 is kept. Two independent runs (seeds 0 and 1):
 
-  | data spacing | N_lon + N_lat | bilinear (PR 1) | legacy |
+  | data spacing | N_lon + N_lat | bilinear (PR 1), run 1 / run 2 | legacy, run 1 / run 2 |
   |---|---|---|---|
-  | 0.25° | 281 + 161 | 13.68 s | 44.97 s |
-  | 0.5° | 141 + 81 | 12.40 s | 27.32 s |
-  | 1.0° | 71 + 41 | 12.04 s | 18.56 s |
-  | 1.5° | 48 + 28 | 11.93 s | 16.36 s |
+  | 0.1° | 701 + 401 | 19.87 / 19.89 s | — |
+  | 0.125° | 561 + 321 | 17.26 / 17.26 s | — |
+  | 0.25° | 281 + 161 | 13.44 / 13.57 s | 45.67 / 44.44 s |
+  | 0.5° | 141 + 81 | 12.29 / 12.35 s | 27.13 / 27.49 s |
+  | 1.0° | 71 + 41 | 11.97 / 11.96 s | 18.77 / 19.33 s |
+  | 1.5° | 48 + 28 | 11.83 / 11.82 s | 16.40 / 16.37 s |
 
-  Legacy fits T₀ + c·(N_lon + N_lat) (RMS residual 0.25 s, vs 1.7 s for
-  N_lon·N_lat), the per-cell search; its data-grid-dependent share at 0.25° is
-  64%, in line with the 55% inferred from derecho3. PR 1 already removes most
-  of it (45.0 → 13.7 s at 0.25°). What remains fits T₀ + c·N_lon·N_lat (RMS
-  0.03 s, vs 0.09 s for the sum): the full-field `interp_time` on every patch
-  call, 1.76 s (13%) at 0.25°. PR 2 target: that excess goes to about zero.
+  Spread over the 3 passes is ≤ 0.6 s for bilinear and ≤ 1.05 s for legacy.
+
+  * **Legacy** fits T₀ + c·(N_lon + N_lat) (RMS residual 0.39 / 0.10 s, vs
+    1.6 / 1.8 s for N_lon·N_lat): the per-cell search. Its data-grid-dependent
+    share at 0.25° is 63–64%, in line with the 55% inferred from derecho3.
+  * **PR 1** already removes most of that (≈ 45 → 13.5 s at 0.25°). What
+    remains fits T₀ + c·N_lon·N_lat (RMS 0.13 / 0.17 s, vs 0.48 / 0.44 s for
+    the sum; T₀ = 11.95 s, c = 2.86e-5 s per data point in both runs): the
+    full-field `interp_time` on every patch call. Excess over 1.5° data:
+    8.04 / 8.07 s (40%) at 0.1°, 1.61 / 1.75 s (12–13%) at 0.25°.
+  * **Noise.** An earlier sequential (non-interleaved) version of the
+    benchmark gave a 0.25° bilinear excess of 1.76 s on one run and 0.94 s
+    on a rerun. The interleaved 0.1°/0.125° points are what resolve the
+    PR 1 → PR 2 change; compare those.
+  * **PR 2 target:** the bilinear excess at 0.1° drops from ≈ 8 s to the
+    data-read cost (formatted OWI reads also scale with N_lon·N_lat, so the
+    excess should not reach exactly zero; unmeasured estimate: a few tenths
+    of a second).
+
 - [ ] PR 2 implementation (maintainer) + verification + after profile.
 - [ ] Follow-up, outside PR 1: time-matching tolerance. `TRACKING_TOLERANCE =
   1e-10_wp` (gridded) and `1d-10` (parametric) are absolute tolerances in
