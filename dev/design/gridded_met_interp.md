@@ -127,27 +127,43 @@ Decisions (maintainer):
 
 ## PR 2 — performance (results equal to PR 1 to round-off)
 
-1. **O(1) index on uniform axes.** At read time, detect a uniform axis
-   (`max |Δ_k − Δ̄| ≤ ε·|Δ̄|`) and store `lon₁` and `1/Δ`. Then
-   `i = clamp(floor((x − lon₁)/Δ) + 1, 1, N−1)`. Non-uniform axes fall back to
-   PR 1's search.
-2. **Separable per-patch weights.** x depends only on `i` and y only on `j`.
-   Precompute `(ix, wx)` for each `i` and `(jy, wy)` for each `j` once per patch,
-   and share them across u, v and p.
-3. **Corner-only time interpolation.** Drop the full-field `interp_time` per
-   patch. Interpolate in time only the four stencil corners per cell. This is
-   thread-safe, needs no module state and needs no cache invalidation.
-   (Alternative: cache the time-interpolated field per `t`. It is faster when
-   the patch count is large, but it adds shared mutable state under OpenMP.
-   Not recommended unless profiling shows a need.)
-4. **`storm_index`.** Stop resetting `last_storm_index` on each call. Compute
-   the time index once per `t` without writing module state from threads,
-   e.g. return the index and let the caller keep it, or update it in a
-   serial region.
+Decided 2026-12-18 (maintainer). Items (a)–(d) replace the earlier plan of a
+uniform O(1) index and corner-only time interpolation.
 
-**Not a numerical decision**, provided the arithmetic matches PR 1's formula.
-Reordering operations can move the last few bits, so the requirement is
-"equal to round-off", not "byte-identical".
+1. **Per-patch separable lookups.** x depends only on the column and y only on
+   the row. Compute `(ix, wx)` for each column and `(jy, wy)` for each row once
+   per patch with PR 1's `bracket`/`weight`, on the same
+   `x = xlower + (i-0.5)*dx`, and share them across u, v and p. Bit-for-bit
+   equal to PR 1.
+2. **(a) No uniform fast path.** With item 1 the binary search runs once per
+   row and column (about 20 × 11 comparisons for a 20-wide patch on a
+   1440-point axis), which is negligible next to the cell loop. Theory doc A6
+   (§5.6) is dropped; revisit only if the profile says otherwise.
+3. **(b) Patch-block time interpolation.** Replace the per-call full-field
+   `interp_time` with time interpolation of only the data block the patch
+   touches, `minval(ix)..maxval(ix)+1` × `minval(jy)..maxval(jy)+1`, into
+   local arrays, using the same per-node formula as `interp_time`. Bit-for-bit
+   equal to PR 1, thread-safe (no shared state), cost proportional to the
+   patch rather than the data grid. It also removes three full-grid automatic
+   arrays from the thread stack inside the OpenMP patch loop (`advanc.f`):
+   about 25 MB per call for a global 0.25° file, enough to overflow typical
+   OpenMP thread stacks.
+4. **(c) Stateless time index.** Replace `last_storm_index` and the
+   reset-and-scan in `interp_time` with a binary search on `storm%time` using
+   the spatial tie rule, `time(k) <= t < time(k+1)`, and the last field held
+   after the data ends. Nothing is written to module state from threads. The
+   interval chosen is the same as today at every `t` except `t` exactly equal
+   to the second data time, where the old code takes the earlier interval with
+   weight 1. The update form is not exact at weight 1, so that one time can
+   differ by round-off.
+5. **(d) Legacy keeps the old flow.** `set_data_fields` dispatches on
+   `interp_code` at the top: legacy runs the current loop (full-field
+   `interp_time` + `spatial_interp`) unchanged, so `*_legacy.txt` stay
+   byte-identical; bilinear runs the new loop.
+
+**Not a numerical decision**: the arithmetic per value is PR 1's. Apart from
+the exact-second-data-time case in item 4, PR 2 should reproduce PR 1 bit for
+bit, which the tests check (see Verification).
 
 ## Verification
 
@@ -188,10 +204,18 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
 
 ### PR 2 (behavior-neutral)
 
+Tests go in first and pass on PR 1, which is the reference.
+
 * Every aux golden, including the regenerated ones from PR 1, reproduces to
-  the existing `rtol=1e-14, atol=1e-8`.
-* A non-uniform-axis case exercises the fallback.
-* An OpenMP run (≥ 2 threads) matches the serial run.
+  the existing `rtol=1e-14, atol=1e-8`, and exactly away from the second data
+  time.
+* **Multi-patch.** A small `max1d` splits the domain into many patches; aux is
+  gathered from every patch (not only `states[0]`) and must equal the
+  single-patch result cell by cell. Exercises the patch-block bounds.
+* **Non-uniform axes on many patches** (netCDF).
+* **Time-varying forcing between data times**, so the block time
+  interpolation is checked away from nodes.
+* **OpenMP.** An OpenMP build on ≥ 2 threads matches the serial run.
 * Before/after profile on a short 0.25° case, reporting the share of time in
   `set_data_fields` and the wall-time change. This confirms or refutes the
   55% inference.
@@ -201,10 +225,10 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | PR 1 and PR 2 as separate PRs, or one PR with two commits? | **Separate.** PR 1 is small and changes results. PR 2 is reviewed as "equal to PR 1 to round-off". |
-| 2 | Uniform fast path only, or also a non-uniform fallback? | **Both.** PR 1's search is the fallback anyway, and netCDF axes are not guaranteed uniform. |
-| 3 | `interp_time`: corner-only, or a per-`t` cache? | **Corner-only.** It is thread-safe. Revisit only if the profiler says so. |
-| 4 | Fix `storm_index` / `last_storm_index` here? | **Yes, in PR 2.** It is performance and thread-hygiene only, with no results change. |
-| 5 | Announce the regression-data change upstream? | **Yes.** Add a CHANGES/release-notes entry for PR 1 as a behavior change affecting all gridded forcing. |
+| 2 | Uniform fast path only, or also a non-uniform fallback? | **Neither: binary search only** (decided 2026-12-18). Per-patch lookups make the search negligible; see PR 2 item (a). |
+| 3 | `interp_time`: corner-only, or a per-`t` cache? | **Patch-block** (decided 2026-12-18): time-interpolate only the data block the patch touches. See PR 2 item (b). |
+| 4 | Fix `storm_index` / `last_storm_index` here? | **Yes, in PR 2** (decided 2026-12-18): stateless binary search; round-off change only at exactly the second data time. See PR 2 item (c). |
+| 5 | Announce the regression-data change upstream? | **Yes, done:** `dev/release_notes/v5.15.1.md`. |
 | 6 | How much of the ETC "resolution sensitivity" survives? | Out of scope. It is tracked in the ETC project and re-run after PR 1 and PR 2. |
 
 ## Follow-ups (out of scope here)
@@ -267,7 +291,36 @@ Tests 1–3 go in **first** and fail on `main`. That shows they detect the bug.
 
   Every forced cell changes. Peaks rise because the old 2Δ stencil averaged
   them with their neighbours; OWI and netCDF give the same numbers.
-- [ ] PR 2 implementation + round-off equivalence + profile.
+- [x] PR 2 plan decided (2026-12-18): items (a)–(d) above.
+- [x] PR 2 tests (2026-12-18, on `d28a585f`), all green on PR 1, which is the
+  reference: `test_gridded_multipatch_matches_single_{owi,netcdf}` and
+  `test_legacy_multipatch_matches_single_owi` (`max1d = 6`, 16 patches, exact
+  equality with one patch); `test_gridded_interp_nonuniform_axes[patches]`;
+  `test_gridded_openmp_matches_serial` (OpenMP build, 4 threads vs 1, exact,
+  plus the serial run against `aux_owi.txt`). Aux is now gathered from every
+  level-1 patch (`_level1_aux`), not only `states[0]`. Time interpolation
+  between data times is covered by these and the goldens: `b4step2` sets the
+  forcing at the start of each step, so frames 1 and 2 hold aux from the
+  start of the last step before the output time, between data times.
+- [x] PR 1 baseline profile (2026-12-18, `d28a585f`, Apple M5, gfortran 16.2,
+  serial, no `-O` flags): `tests/regression/met_forcing/bench_gridded_forcing.py`,
+  200×200 cells (0.05°), `max1d = 40`, 6 h, moving-vortex OWI data over
+  70°×40°, best of 3.
+
+  | data spacing | N_lon + N_lat | bilinear (PR 1) | legacy |
+  |---|---|---|---|
+  | 0.25° | 281 + 161 | 13.68 s | 44.97 s |
+  | 0.5° | 141 + 81 | 12.40 s | 27.32 s |
+  | 1.0° | 71 + 41 | 12.04 s | 18.56 s |
+  | 1.5° | 48 + 28 | 11.93 s | 16.36 s |
+
+  Legacy fits T₀ + c·(N_lon + N_lat) (RMS residual 0.25 s, vs 1.7 s for
+  N_lon·N_lat), the per-cell search; its data-grid-dependent share at 0.25° is
+  64%, in line with the 55% inferred from derecho3. PR 1 already removes most
+  of it (45.0 → 13.7 s at 0.25°). What remains fits T₀ + c·N_lon·N_lat (RMS
+  0.03 s, vs 0.09 s for the sum): the full-field `interp_time` on every patch
+  call, 1.76 s (13%) at 0.25°. PR 2 target: that excess goes to about zero.
+- [ ] PR 2 implementation (maintainer) + verification + after profile.
 - [ ] Follow-up, outside PR 1: time-matching tolerance. `TRACKING_TOLERANCE =
   1e-10_wp` (gridded) and `1d-10` (parametric) are absolute tolerances in
   seconds. Above |t| ~ 5e5 s they are already below one ulp, so they act as

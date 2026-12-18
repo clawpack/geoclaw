@@ -596,6 +596,10 @@ code, not a near copy.
 
 ### 5.6 A6 (PR 2 preview): uniform fast path that keeps W3
 
+**Dropped 2026-12-18.** PR 2 computes the lookups once per patch row and
+column, which makes the binary search negligible (`gridded_met_interp.md`, PR 2
+item (a)). Kept for the record in case a profile ever calls for it.
+
 Recorded here because W3 constrains it.
 
 ```text

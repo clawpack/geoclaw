@@ -176,18 +176,51 @@ def _owi_forcing(pre_path, win_path, descriptor_path, **storm_attrs):
     forcing.write_data(descriptor_path)
 
 
-def _collect_aux(temp_path):
+def _level1_aux(sol):
+    """Assemble the level-1 aux arrays of every patch into one grid.
+
+    Returns ``(aux, X, Y, num_patches)`` with ``aux`` of shape
+    ``(naux, mx, my)`` and cell centers ``X``, ``Y`` of shape ``(mx, my)``, as
+    a single-patch ``state.aux`` / ``state.grid.p_centers`` would give.  With a
+    small ``max1d`` the level-1 grid is split into many patches, and reading
+    only ``states[0]`` would silently test one of them.
+    """
+    states = [st for st in sol.states if st.patch.level == 1]
+    dims = [st.patch.dimensions for st in states]
+    dx, dy = dims[0][0].delta, dims[0][1].delta
+    x0 = min(d[0].lower for d in dims)
+    y0 = min(d[1].lower for d in dims)
+    offsets = [(int(round((d[0].lower - x0) / dx)),
+                int(round((d[1].lower - y0) / dy))) for d in dims]
+    mx = max(i + d[0].num_cells for (i, _), d in zip(offsets, dims))
+    my = max(j + d[1].num_cells for (_, j), d in zip(offsets, dims))
+    naux = states[0].aux.shape[0]
+    aux = np.full((naux, mx, my), np.nan)
+    for (i, j), st in zip(offsets, states):
+        nx, ny = st.aux.shape[1:]
+        aux[:, i:i + nx, j:j + ny] = st.aux
+    assert not np.isnan(aux).any(), "level-1 patches do not tile the domain"
+    X, Y = np.meshgrid(x0 + dx * (np.arange(mx) + 0.5),
+                       y0 + dy * (np.arange(my) + 0.5), indexing="ij")
+    return aux, X, Y, len(states)
+
+
+def _collect_aux(temp_path, return_num_patches=False):
     """Stack (wind_u, wind_v, pressure) over the fixed grid at each frame.
 
     Returns a 2D array of shape (n_frames * 3, n_cells) for a compact,
-    diff-friendly golden.
+    diff-friendly golden.  Every level-1 patch is included.
     """
     rows = []
+    num_patches = []
     for frame in OUTPUT_FRAMES:
         sol = solution.Solution(frame, path=temp_path, read_aux=True)
-        aux = sol.states[0].aux
+        aux, _, _, n = _level1_aux(sol)
+        num_patches.append(n)
         for comp in (AUX_WIND_U, AUX_WIND_V, AUX_PRESSURE):
             rows.append(np.asarray(aux[comp]).ravel())
+    if return_num_patches:
+        return np.array(rows), min(num_patches)
     return np.array(rows)
 
 
@@ -665,14 +698,17 @@ def _run_static_owi(sub, lon, lat, fields, prebuilt):
     return _run_last_frame(sub, storm_path, prebuilt)
 
 
-def _run_last_frame(sub, storm_path, prebuilt):
-    """Run a gridded case; return (last-frame aux, X, Y cell centers)."""
+def _run_last_frame(sub, storm_path, prebuilt, **setrun_kwargs):
+    """Run a gridded case; return (last-frame aux, X, Y cell centers).
+
+    The aux and centers are assembled over every level-1 patch.
+    """
     sub.mkdir(parents=True, exist_ok=True)
     topo_path = sub / "flat.tt3"
     _flat_topo(topo_path)
     runner = gtest.GeoClawTestRunner(sub, test_path=testdir)
     runner.set_data(forcing="data", topo_path=str(topo_path),
-                    storm_path=str(storm_path))
+                    storm_path=str(storm_path), **setrun_kwargs)
     runner.write_data()
     _install_executable(runner, prebuilt)
     runner.run_code()
@@ -686,10 +722,10 @@ def _run_last_frame(sub, storm_path, prebuilt):
                     f"status 0 (frames written: {written}); e.g. a NaN abort "
                     f"in the forcing or a bare Fortran 'stop'.")
 
-    state = solution.Solution(OUTPUT_FRAMES[-1], path=runner.temp_path,
-                              read_aux=True).states[0]
-    X, Y = state.grid.p_centers
-    return state.aux, X, Y
+    sol = solution.Solution(OUTPUT_FRAMES[-1], path=runner.temp_path,
+                            read_aux=True)
+    aux, X, Y, _ = _level1_aux(sol)
+    return aux, X, Y
 
 
 def _phase_locked_axis(centers, h, phase=0.75):
@@ -853,7 +889,8 @@ def _bilinear_oracle(lon, lat, F, X, Y):
 @pytest.mark.regression
 @pytest.mark.storm
 @pytest.mark.netcdf
-def test_gridded_interp_nonuniform_axes(tmp_path, netcdf_xgeoclaw):
+@pytest.mark.parametrize("max1d", [None, 6], ids=["one_patch", "patches"])
+def test_gridded_interp_nonuniform_axes(tmp_path, netcdf_xgeoclaw, max1d):
     """Bilinear interpolation on non-uniform axes (theory doc §1.5, A1).
 
     The met nodes are an irregular subset of the cell centers plus one node
@@ -878,7 +915,8 @@ def test_gridded_interp_nonuniform_axes(tmp_path, netcdf_xgeoclaw):
     LON, LAT = np.meshgrid(lon, lat, indexing="xy")      # (ny, nx)
     fields = _static_fields(LON, LAT)
     storm_path = _write_static_netcdf(tmp_path, lon, lat, fields)
-    aux, X, Y = _run_last_frame(tmp_path / "run", storm_path, netcdf_xgeoclaw)
+    aux, X, Y = _run_last_frame(tmp_path / "run", storm_path, netcdf_xgeoclaw,
+                                max1d=max1d)
 
     on_node = np.isin(X, lon) & np.isin(Y, lat)
     assert on_node.sum() == len(keep_x) * len(keep_y)
@@ -1111,3 +1149,97 @@ def test_legacy_spatial_interp_netcdf_golden(tmp_path, netcdf_xgeoclaw):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+# =============================================================================
+#  PR 2 (performance) invariance tests.  The forcing aux is a function of
+#  (x, y, t) only, so splitting the level-1 grid into patches, or running the
+#  patches on several OpenMP threads, must not change a single bit.  These pass
+#  on PR 1 (the reference) and must still pass after PR 2, whose per-patch
+#  lookups and patch-block time interpolation depend on the patch bounds.
+#  Output frames 1 and 2 hold aux set at the start of the last step before the
+#  output time, so they check the time interpolation between data times too.
+# =============================================================================
+
+MULTIPATCH_MAX1D = 6          # 20x20 level 1 -> 4x4 patches, widths 6,6,6,2
+
+
+def _assert_multipatch_equal(tmp_path, forcing, prebuilt, storm_attrs=None):
+    (tmp_path / "one").mkdir()
+    one = _run_case(tmp_path / "one", forcing, prebuilt,
+                    storm_attrs=storm_attrs)
+    many, num_patches = _run_case_patches(tmp_path / "many", forcing, prebuilt,
+                                          storm_attrs=storm_attrs)
+    assert num_patches >= 9, f"max1d did not split the grid ({num_patches})"
+    np.testing.assert_array_equal(
+        many, one, err_msg="aux depends on the patch layout")
+
+
+def _run_case_patches(sub, forcing, prebuilt, storm_attrs=None, **kwargs):
+    """``_run_case`` with ``max1d = MULTIPATCH_MAX1D``; also the patch count."""
+    sub.mkdir(parents=True, exist_ok=True)
+    _, path = _run_case(sub, forcing, prebuilt, return_path=True,
+                        storm_attrs=storm_attrs, max1d=MULTIPATCH_MAX1D,
+                        **kwargs)
+    return _collect_aux(path, return_num_patches=True)
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+def test_gridded_multipatch_matches_single_owi(tmp_path, plain_xgeoclaw):
+    """OWI forcing aux is bit-for-bit independent of the patch layout."""
+    _assert_multipatch_equal(tmp_path, "owi", plain_xgeoclaw)
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+@pytest.mark.netcdf
+def test_gridded_multipatch_matches_single_netcdf(tmp_path, netcdf_xgeoclaw):
+    """netCDF forcing aux is bit-for-bit independent of the patch layout."""
+    pytest.importorskip("xarray")
+    pytest.importorskip("netCDF4")
+    _assert_multipatch_equal(tmp_path, "data", netcdf_xgeoclaw)
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+def test_legacy_multipatch_matches_single_owi(tmp_path, plain_xgeoclaw):
+    """The legacy path keeps its own flow in PR 2; it must stay patch-free too."""
+    with pytest.warns(FutureWarning):
+        _assert_multipatch_equal(tmp_path, "owi", plain_xgeoclaw,
+                                 storm_attrs={"spatial_interp": "legacy"})
+
+
+@pytest.fixture(scope="module")
+def openmp_xgeoclaw(tmp_path_factory):
+    """Build the non-NetCDF ``xgeoclaw`` with OpenMP, or skip."""
+    build_dir = tmp_path_factory.mktemp("met_openmp_build")
+    builder = gtest.GeoClawTestRunner(build_dir, test_path=testdir)
+    try:
+        builder.build_executable(FFLAGS="-fopenmp", LFLAGS="-fopenmp")
+    except Exception as err:       # compiler without OpenMP support
+        pytest.skip(f"OpenMP build failed: {err}")
+    return build_dir / builder.executable_name
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+def test_gridded_openmp_matches_serial(tmp_path, openmp_xgeoclaw, monkeypatch):
+    """Patches on 4 OpenMP threads give the same aux as 1 thread, bit for bit.
+
+    PR 2 removes ``last_storm_index`` writes from the threaded patch loop and
+    the full-grid time-interpolated arrays from the thread stacks; a data race
+    or shared scratch array would show up here.  The serial run is also
+    checked against the ``aux_owi`` golden (built without OpenMP, so to the
+    golden tolerance rather than exactly).
+    """
+    runs = {}
+    for threads in (1, 4):
+        monkeypatch.setenv("OMP_NUM_THREADS", str(threads))
+        runs[threads], num_patches = _run_case_patches(
+            tmp_path / f"threads{threads}", "owi", openmp_xgeoclaw)
+        assert num_patches >= 9
+    np.testing.assert_array_equal(
+        runs[4], runs[1], err_msg="aux differs between 1 and 4 threads")
+    golden = np.loadtxt(regression_dir / "aux_owi.txt")
+    np.testing.assert_allclose(runs[1], golden, rtol=RTOL, atol=ATOL)

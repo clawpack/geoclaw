@@ -18,7 +18,7 @@ from clawpack.clawutil import data
 
 def setrun(claw_pkg="geoclaw", forcing="holland80", topo_path=None,
            storm_path=None, amr_levels_max=1, wind_refine=False,
-           R_refine=False):
+           R_refine=False, max1d=None, num_cells=20):
 
     assert claw_pkg.lower() == "geoclaw", "Expected claw_pkg = 'geoclaw'"
 
@@ -31,8 +31,8 @@ def setrun(claw_pkg="geoclaw", forcing="holland80", topo_path=None,
     clawdata.upper[0] = 5.0
     clawdata.lower[1] = 15.0
     clawdata.upper[1] = 25.0
-    clawdata.num_cells[0] = 20
-    clawdata.num_cells[1] = 20
+    clawdata.num_cells[0] = num_cells     # 20 for the tests; larger for
+    clawdata.num_cells[1] = num_cells     # bench_gridded_forcing.py
 
     # --- System size ---
     clawdata.num_eqn = 3
@@ -89,6 +89,10 @@ def setrun(claw_pkg="geoclaw", forcing="holland80", topo_path=None,
     # Use flag2refine2 (wind/R_refine criteria) when refining.
     amrdata.flag2refine = (amr_levels_max > 1)
     amrdata.verbosity_regrid = 0
+    # Maximum patch width; a small value splits the 20x20 level-1 grid into
+    # many patches (the PR 2 multi-patch and OpenMP tests).
+    if max1d is not None:
+        amrdata.max1d = max1d
 
     # --- GeoClaw geometry / topo ---
     geo_data = rundata.geo_data
