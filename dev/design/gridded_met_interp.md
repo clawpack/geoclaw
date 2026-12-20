@@ -161,9 +161,14 @@ uniform O(1) index and corner-only time interpolation.
    `interp_time` + `spatial_interp`) unchanged, so `*_legacy.txt` stay
    byte-identical; bilinear runs the new loop.
 
+Algorithm, pseudocode and the exactness argument: theory doc §5.7 (A7).
+
 **Not a numerical decision**: the arithmetic per value is PR 1's. Apart from
-the exact-second-data-time case in item 4, PR 2 should reproduce PR 1 bit for
-bit, which the tests check (see Verification).
+the exact-second-data-time case in item 4, PR 2 performs the same operations
+on the same operands as PR 1, so it should reproduce PR 1 bit for bit in an
+unoptimized build. Optimized builds may contract to FMA differently, so the
+PR 1 ↔ PR 2 check is the goldens at RTOL/ATOL; bitwise checks are within one
+build (multi-patch, OpenMP; see Verification).
 
 ## Verification
 
