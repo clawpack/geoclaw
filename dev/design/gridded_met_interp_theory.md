@@ -647,18 +647,18 @@ and the stored fields are $u^k, v^k, p^k$ for $k = 1, \dots, M$.
 1. **Separability.** In A3, the cell index $i^x$ and weight $w^x$ depend only
    on $x$, and $j^y$, $w^y$ depend only on $y$. All cells in a patch column
    share one $x_i$, and all cells in a row share one $y_j$. Computing
-   $I(i) = \text{bracket}(a, N_x, x_i)$, $W^x(i) = \text{weight}(a, I(i), x_i)$
-   once per column (and $J(j)$, $W^y(j)$ once per row) therefore gives the
+   `ix(i)` $= \text{bracket}(a, N_x, x_i)$ and `wx(i)` $= \text{weight}(a,$
+   `ix(i)`$, x_i)$ once per column (and `jy(j)`, `wy(j)` once per row) therefore gives the
    same bits that A3 computes per cell. `bracket` and `weight` are `pure` and
    get identical arguments. The three fields share the tables.
 2. **Locality.** A3 at cell $(i, j)$ reads $F$ only at nodes
-   $I(i), I(i)+1$ × $J(j), J(j)+1$. The patch therefore reads only the block
+   `ix(i)`, `ix(i)+1` × `jy(j)`, `jy(j)+1`. The patch therefore reads only the block
    $$
    \mathcal B = [i_0, i_1] \times [j_0, j_1], \qquad
-   i_0 = \min_i I(i),\; i_1 = \max_i I(i) + 1,\quad
-   j_0 = \min_j J(j),\; j_1 = \max_j J(j) + 1 .
+   i_0 = \min_i ix(i),\; i_1 = \max_i ix(i) + 1,\quad
+   j_0 = \min_j jy(j),\; j_1 = \max_j jy(j) + 1 .
    $$
-   Because $1 \le I(i) \le N_x - 1$ (A1 post-condition), $\mathcal B$ always
+   Because $1 \le ix(i) \le N_x - 1$ (A1 post-condition), $\mathcal B$ always
    lies inside the data. `interp_time` works node by node, so interpolating
    only the nodes in $\mathcal B$ gives the same values there as
    interpolating the whole field.
@@ -669,24 +669,33 @@ and the stored fields are $u^k, v^k, p^k$ for $k = 1, \dots, M$.
 #### A7a: time interval
 
 ```text
-function time_interval(tau, M, t) -> (k, wt, hold)
-    # tau: storm%time, integer seconds, strictly increasing, M >= 2
+subroutine time_interval(tau, M, t, k, wt, hold)
+    # in:  integer tau(:)  -- storm%time, integer seconds, strictly increasing, M >= 2
+    #      real(wp) t
+    # out: integer k, real(wp) wt, logical hold   (all always defined)
     if t < tau(1) - TRACKING_TOLERANCE:
-        stop "time before first data time"   # set_storm guarantees this cannot happen
+        print message ; stop 1               # cannot happen today (set_storm checks t0, t increases);
+                                             # without it, k = 1 and wt < 0 would extrapolate silently
     if t >= tau(M):
-        return (M, -, hold = true)           # hold the last field, no weight
-    k  = bracket(real(tau), M, t)            # A1: tau(k) <= t < tau(k+1); t < tau(1) gives k = 1
-    wt = (t - real(tau(k))) / (real(tau(k+1)) - real(tau(k)))    # NOT clamped
-    return (k, wt, hold = false)
+        k = M ; wt = 0 ; hold = true         # hold the last field, no weight
+        return
+    k    = bracket(real(tau, wp), M, t)      # A1: tau(k) <= t < tau(k+1); t < tau(1) gives k = 1
+    wt   = (t - tau(k)) / (tau(k+1) - tau(k))     # NOT clamped; mixed-mode, see below
+    hold = false
 ```
 
-* `bracket` takes a `real(wp)` array. Either pass `real(storm%time, wp)`, a
-  temporary of length $M$ (tens to hundreds) on each call, or write a
-  one-off integer version of the same loop that compares
-  `real(tau(mid), wp) <= t`. Both give the same $k$.
-* $w_t$ is computed exactly as `interp_time` computes `weight`:
-  `(t - tnm) / (tn - tnm)` with `tnm = tau(k)`, `tn = tau(k+1)` converted to
-  real. It is **not** clamped. For $\tau_1 - \text{TOL} \le t < \tau_1$ it is
+* Three outputs of different types, so a subroutine, not a function.
+* **Casts.** Fortran promotes integers to real in mixed-mode arithmetic
+  (`t - tau(k)`, `t >= tau(M)`), so the weight needs no explicit casts.
+  Actual arguments are *not* converted, so `bracket`'s `real(wp) :: a(:)`
+  needs `real(tau, wp)`: a temporary of length $M$ (tens to hundreds) on each
+  call. The alternative is a one-off integer copy of A1's loop comparing
+  `tau(mid) <= t`. Both give the same $k$.
+* **Same bits as PR 1.** `interp_time` converts by assignment
+  (`tnm = storm%time(i-1)`, `real(kind=8)`) and computes
+  `(t - tnm) / (tn - tnm)`. Times are whole seconds far below $2^{53}$, so
+  the conversion is exact, and the difference `tau(k+1) - tau(k)` is exact
+  whether formed in integer or real arithmetic. $w_t$ is **not** clamped. For $\tau_1 - \text{TOL} \le t < \tau_1$ it is
   slightly negative, as in PR 1.
 
 Agreement with PR 1 (`storm_index` after the reset to 2 in `interp_time`):
@@ -711,22 +720,29 @@ forcing at the step start), so the tests are not affected.
 #### A7b: time interpolation of the block
 
 ```text
-for (F, B) in ((u, U), (v, V), (p, P)):
-    if hold:
-        B(i0:i1, j0:j1) = F^M(i0:i1, j0:j1)
-    else:
-        B(i0:i1, j0:j1) = (F^(k+1)(i0:i1, j0:j1) - F^k(i0:i1, j0:j1)) * wt  &
-                          + F^k(i0:i1, j0:j1)
+# B(1:3, i0:i1, j0:j1): field index first, n = 1 (u), 2 (v), 3 (p)
+if hold:
+    B(1,:,:) = storm%wind_u  (i0:i1, j0:j1, M)
+    B(2,:,:) = storm%wind_v  (i0:i1, j0:j1, M)
+    B(3,:,:) = storm%pressure(i0:i1, j0:j1, M)
+else:
+    B(1,:,:) = (storm%wind_u(i0:i1,j0:j1,k+1) - storm%wind_u(i0:i1,j0:j1,k)) * wt  &
+               + storm%wind_u(i0:i1,j0:j1,k)
+    B(2,:,:) = ... same with wind_v
+    B(3,:,:) = ... same with pressure
 ```
+
+The storm keeps the three fields as separate components, so this is three
+statements, not a loop.
 
 This is `interp_time`'s expression with its `i` renamed $k+1$ and `i - 1`
 renamed $k$. Keep this form and operand order. The convex form
 $(1 - w_t)F^k + w_t F^{k+1}$ is better in principle (exact at both ends), but
 it rounds differently from PR 1, so it is not used in PR 2.
 
-Declare `U`, `V`, `P` as `allocatable` with bounds `(i0:i1, j0:j1)`, so data
-indices $I(i), J(j)$ index them directly, and allocate after the tables are
-built. Do not use automatic arrays. A coarse level-1 patch over fine data can
+Declare `B` as `allocatable` and allocate it as `B(3, i0:i1, j0:j1)` after
+the tables are built, so `ix(i)`, `jy(j)` index it directly. With the field
+first, the three values at a node are contiguous. Do not use automatic arrays. A coarse level-1 patch over fine data can
 touch a large block (a 60-cell patch spanning 60° over 0.1° data:
 600 × 600 × 3 × 8 B ≈ 8.6 MB), and automatic arrays live on the OpenMP thread
 stack.
@@ -745,44 +761,54 @@ subroutine set_data_fields_bilinear(maux, mbc, mx, my, xlower, ylower,
 
     # 1. per-column and per-row lookup tables (separability)
     for i = 1-mbc .. mx+mbc:
-        x(i)  = xlower + (i - 0.5) * dx
-        I(i)  = bracket(a, Nx, x(i))
-        WX(i) = weight(a, I(i), x(i))
+        xc(i) = xlower + (i - 0.5) * dx
+        ix(i) = bracket(a, Nx, xc(i))
+        wx(i) = weight(a, ix(i), xc(i))
     for j = 1-mbc .. my+mbc:
-        y(j)  = ylower + (j - 0.5) * dy
-        J(j)  = bracket(b, Ny, y(j))
-        WY(j) = weight(b, J(j), y(j))
+        yc(j) = ylower + (j - 0.5) * dy
+        jy(j) = bracket(b, Ny, yc(j))
+        wy(j) = weight(b, jy(j), yc(j))
 
     # 2. block the patch reads (locality)
-    i0 = minval(I) ; i1 = maxval(I) + 1
-    j0 = minval(J) ; j1 = maxval(J) + 1
+    i0 = minval(ix) ; i1 = maxval(ix) + 1
+    j0 = minval(jy) ; j1 = maxval(jy) + 1
 
-    # 3. time: A7a, then A7b into U, V, P(i0:i1, j0:j1)
-    (k, wt, hold) = time_interval(storm%time, M, t)
-    allocate U, V, P(i0:i1, j0:j1) ; fill by A7b
+    # 3. time: A7a, then A7b into B(1:3, i0:i1, j0:j1)
+    call time_interval(storm%time, size(storm%time), t, k, wt, hold)
+    allocate B(3, i0:i1, j0:j1) ; fill by A7b
 
     # 4. cells: A3's evaluation with table lookups instead of searches
+    field_indices = [wind_index, wind_index + 1, pressure_index]
     for j = 1-mbc .. my+mbc:
         for i = 1-mbc .. mx+mbc:
-            if point_in_rectangle([x(i), y(j)], ext):
-                for (comp, B) in ((wind_index, U), (wind_index+1, V), (pressure_index, P)):
-                    r0 = (1 - WX(i)) * B(I(i), J(j)  ) + WX(i) * B(I(i)+1, J(j)  )
-                    r1 = (1 - WX(i)) * B(I(i), J(j)+1) + WX(i) * B(I(i)+1, J(j)+1)
-                    aux(comp, i, j) = (1 - WY(j)) * r0 + WY(j) * r1
+            if point_in_rectangle([xc(i), yc(j)], ext):
+                for n = 1 .. 3:
+                    r0 = (1 - wx(i)) * B(n, ix(i), jy(j)  ) + wx(i) * B(n, ix(i)+1, jy(j)  )
+                    r1 = (1 - wx(i)) * B(n, ix(i), jy(j)+1) + wx(i) * B(n, ix(i)+1, jy(j)+1)
+                    aux(field_indices(n), i, j) = (1 - wy(j)) * r0 + wy(j) * r1
                 taper and scaling exactly as legacy (d, ramp, Pa, scalings)
             else:
                 aux(wind:wind+1, i, j) = 0 ; aux(pressure, i, j) = Pa
-    deallocate U, V, P
+    deallocate B
 ```
 
-* **Tables.** `I`, `J` are `integer` and `x`, `WX`, `y`, `WY` are
-  `real(wp)`, all with bounds `(1-mbc:mx+mbc)` or `(1-mbc:my+mbc)`. They are
+* **Names.** Fortran is case-insensitive, so a table `I(:)` would clash with
+  the loop variable `i`. Each table is named for its axis: `xc`, `ix`, `wx`
+  are per patch column `i`; `yc`, `jy`, `wy` per patch row `j`. `ix(i)` is
+  the data column along x for patch column `i`, and `jy(j)` the data row
+  along y. These are the names used in `gridded_met_interp.md`.
+* **Tables.** `ix`, `jy` are `integer` and `xc`, `wx`, `yc`, `wy` are
+  `real(wp)`, with bounds `(1-mbc:mx+mbc)` or `(1-mbc:my+mbc)`. They are
   small enough to be automatic arrays.
+* **No pointers.** Looping over fields with pointers would need a wrapper type
+  (Fortran has no arrays of pointers) and `target` on `storm`, and the
+  aliasing can block optimization of the inner loop. The rank-3 `B` plus
+  `field_indices` does the same job.
 * **Evaluation.** The three-line evaluation is A3 without the search. Moving it
   into a small `pure` function `bilinear(B, i, j, wx, wy)` is fine as long as
   the operand order stays the same.
 * **Out-of-extent columns.** Columns outside `ext` still get clamped table
-  entries ($I = 1$ or $N_x - 1$), so they can widen $\mathcal B$ by at most one
+  entries (`ix` $= 1$ or $N_x - 1$), so they can widen $\mathcal B$ by at most one
   data cell on each side. Their cells are skipped by `point_in_rectangle`, as
   in PR 1.
 * **Module state.** Nothing in the routine writes module state. `last_storm_index`,
