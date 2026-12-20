@@ -1161,7 +1161,7 @@ if __name__ == "__main__":
 #  output time, so they check the time interpolation between data times too.
 # =============================================================================
 
-MULTIPATCH_MAX1D = 6          # 20x20 level 1 -> 4x4 patches, widths 6,6,6,2
+MULTIPATCH_MAX1D = 6          # 20x20 level 1 -> 10x10 patches of 2x2 cells (measured)
 
 
 def _assert_multipatch_equal(tmp_path, forcing, prebuilt, storm_attrs=None):
@@ -1243,3 +1243,97 @@ def test_gridded_openmp_matches_serial(tmp_path, openmp_xgeoclaw, monkeypatch):
         runs[4], runs[1], err_msg="aux differs between 1 and 4 threads")
     golden = np.loadtxt(regression_dir / "aux_owi.txt")
     np.testing.assert_allclose(runs[1], golden, rtol=RTOL, atol=ATOL)
+
+
+# --- Patch/extent intersection: low-side ghost cells ------------------------
+#
+# ``set_data_fields_{bilinear,legacy}`` skip a patch whose box does not meet the
+# data extent and set it to ambient.  The box is built from ``xlower``/``ylower``
+# (no low-side ghost cells) but ``xhi``/``yhi`` *with* the high-side ghosts.  A
+# patch just past the data's high edge is therefore skipped even though its
+# low-side ghost cells lie inside the data, and those ghosts get ambient
+# pressure and zero wind instead of the forcing their neighbour patch computes
+# at the same points.  The Riemann solver reads the ghost pressure at the patch
+# interface (``rpn2_geoclaw``), so the solution depends on the patch layout.
+#
+# Setup: OWI data on 0.5 deg nodes, shifted by 0.4 deg and cropped (no ramp,
+# so the edge is a hard cutoff) to end 0.1 deg short of a patch boundary
+# (high edge at 0.9 or 20.9, boundary at 1.0 or 21.0).  With 2 ghost cells of
+# 0.5 deg, the first low-side ghost centre (0.75 / 20.75) is inside the data.
+# Control (checked when this test was written, not run here): the same crop
+# with the edge at 0.1 / 20.1, where no low-side ghost reaches the data, gives
+# identical solutions for both layouts.
+
+_EDGE_CASES = {
+    "x": dict(x_shift=0.4, crop_extent=[-10.0, 0.95, 10.0, 30.0],
+              ramp_width=0.0),
+    "y": dict(y_shift=0.4, crop_extent=[-10.0, 10.0, 10.0, 20.95],
+              ramp_width=0.0),
+}
+
+
+def _level1_q(sol):
+    """Assemble the level-1 ``q`` of every patch into one grid (as ``_level1_aux``)."""
+    states = [st for st in sol.states if st.patch.level == 1]
+    dims = [st.patch.dimensions for st in states]
+    dx, dy = dims[0][0].delta, dims[0][1].delta
+    x0 = min(d[0].lower for d in dims)
+    y0 = min(d[1].lower for d in dims)
+    mx = int(round((max(d[0].upper for d in dims) - x0) / dx))
+    my = int(round((max(d[1].upper for d in dims) - y0) / dy))
+    q = np.full((states[0].q.shape[0], mx, my), np.nan)
+    for st, d in zip(states, dims):
+        i = int(round((d[0].lower - x0) / dx))
+        j = int(round((d[1].lower - y0) / dy))
+        q[:, i:i + d[0].num_cells, j:j + d[1].num_cells] = st.q
+    assert not np.isnan(q).any(), "level-1 patches do not tile the domain"
+    return q
+
+
+def _data_extent(run_path):
+    """The data extent ``set_storm`` logged to fort.surge: lon0, lat0, lon1, lat1."""
+    for line in (run_path / "fort.surge").read_text().splitlines():
+        if line.strip().startswith("data extent ="):
+            vals = line.split("=", 1)[1].replace("D", "E").split()
+            return [float(v) for v in vals]
+    raise AssertionError("fort.surge has no 'data extent' line")
+
+
+@pytest.mark.regression
+@pytest.mark.storm
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_gridded_patch_past_data_edge_matches_single(tmp_path, plain_xgeoclaw,
+                                                     axis):
+    """A patch just past the data's high edge still forces its low-side ghosts.
+
+    The solution must not depend on the patch layout: 100 patches vs one,
+    compared bit for bit at every output frame.
+    """
+    attrs = _EDGE_CASES[axis]
+    (tmp_path / "one").mkdir()
+    _, one_path = _run_case(tmp_path / "one", "owi", plain_xgeoclaw,
+                            return_path=True, storm_attrs=attrs)
+    (tmp_path / "many").mkdir()
+    _, many_path = _run_case(tmp_path / "many", "owi", plain_xgeoclaw,
+                             return_path=True, storm_attrs=attrs,
+                             max1d=MULTIPATCH_MAX1D)
+
+    # The setup must actually put a skipped patch next to the data edge:
+    # lower edge past the data, first low-side ghost centre inside it.
+    k = 0 if axis == "x" else 1
+    ext_hi = _data_extent(many_path)[2 + k]
+    sol = solution.Solution(1, path=many_path)
+    dims = [st.patch.dimensions[k] for st in sol.states if st.patch.level == 1]
+    delta = dims[0].delta
+    edge_patches = [d.lower for d in dims
+                    if d.lower > ext_hi and d.lower - 0.5 * delta <= ext_hi]
+    assert edge_patches, (f"setup error: no patch with lower {axis} edge just "
+                          f"past the data edge {ext_hi}")
+
+    for frame in OUTPUT_FRAMES[1:]:
+        q_one = _level1_q(solution.Solution(frame, path=one_path))
+        q_many = _level1_q(solution.Solution(frame, path=many_path))
+        np.testing.assert_array_equal(
+            q_many, q_one,
+            err_msg=f"frame {frame}: solution depends on the patch layout when "
+                    f"a patch starts just past the data's high {axis} edge")

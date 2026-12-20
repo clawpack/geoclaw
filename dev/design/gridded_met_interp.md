@@ -4,7 +4,7 @@
 checks) implemented and verified; PR 2 implemented, passing all tests,
 reproducing PR 1 bit for bit and removing the data-grid cost; review
 pending**. Branch `met-interp-bilinear` (2026-12-20); upstream PR not yet
-opened. Priority follow-up: patch/extent intersection asymmetry.*
+opened. Next in this PR: patch/extent intersection asymmetry (test red).*
 
 The mathematics, floating-point requirements and pseudocode for PR 1 (and the
 constraints they place on PR 2) are in
@@ -301,7 +301,7 @@ Tests go in first and pass on PR 1, which is the reference.
 - [x] PR 2 plan decided (2026-12-18): items (a)–(d) above.
 - [x] PR 2 tests (2026-12-18, on `d28a585f`), all green on PR 1, which is the
   reference: `test_gridded_multipatch_matches_single_{owi,netcdf}` and
-  `test_legacy_multipatch_matches_single_owi` (`max1d = 6`, 16 patches, exact
+  `test_legacy_multipatch_matches_single_owi` (`max1d = 6`, 100 patches of 2×2 cells, exact
   equality with one patch); `test_gridded_interp_nonuniform_axes[patches]`;
   `test_gridded_openmp_matches_serial` (OpenMP build, 4 threads vs 1, exact,
   plus the serial run against `aux_owi.txt`). Aux is now gathered from every
@@ -377,12 +377,24 @@ Tests go in first and pass on PR 1, which is the reference.
   (11.95 → 10.84 s): the per-cell binary searches (3 per cell in PR 1) are
   gone. Net: 1.8× faster than PR 1 at 0.1°, 4.2× faster than legacy at
   0.25°. Legacy is unchanged (excess 28.6 s, 63%), as expected.
-- [ ] **Priority follow-up PR** (maintainer decision 2026-12-20; OmniFocus,
-  flagged): the patch/extent intersection test (from PR 1,
-  both paths) uses `xlower`/`ylower` without the low-side ghost cells but
-  `xhi`/`yhi` with the high-side ones, so low-side ghost cells of a patch just
-  past the data's high edge get ambient instead of forcing. Fixing it changes
-  results, so it is a separate change.
+- [ ] **Patch/extent intersection asymmetry** (maintainer decision
+  2026-12-20: fix in this PR as a separate commit; OmniFocus, flagged). The
+  test that skips patches outside the data (pre-existing, both paths) uses
+  `xlower`/`ylower` without the low-side ghost cells but `xhi`/`yhi` with the
+  high-side ones, so low-side ghost cells of a patch just past the data's high
+  edge get ambient instead of forcing. `rpn2_geoclaw` reads the ghost pressure
+  at the patch interface, so the solution depends on the patch layout.
+  Test (red, 2026-12-20): `test_gridded_patch_past_data_edge_matches_single[x,y]`,
+  OWI data cropped with no ramp to end 0.1° short of a patch boundary; 100
+  patches vs one differ in every cell (max |Δh| 0.17 m, |Δhu| 18 m²/s at 3 h).
+  Control: the same crop with the edge where no low-side ghost reaches the data
+  gives identical solutions, so the difference is this bug. In practice it
+  needs data that ends inside the domain; the default 1° crop ramp makes the
+  forcing near the edge almost ambient, so the effect there should be small
+  (reasoning, not measured).
+  Also found while testing: `73c22b65` did not compile (`storm` made
+  `intent(in)` in the gridded routines but not in `set_data_fields_def` in
+  `met_forcing_module.f90`); fixed.
 - [x] `spatial_interp`'s `interp_code == 1` branch removed (2026-12-20);
   the bilinear path evaluates inline. The function is legacy-only and goes
   with legacy in v5.16.

@@ -844,7 +844,7 @@ PR 1. The only exception is the second-data-time case of A7a. An optimizing
 build may still contract `a*b + c` into fused multiply-adds differently in the
 new loop than in the old one, so PR 1 and PR 2 are compared at round-off (the
 goldens, RTOL/ATOL), not bitwise. That matches the §5.3 review rule. Bitwise
-checks are made within one build: one patch vs 16 patches, and 1 vs 4 OpenMP
+checks are made within one build: one patch vs 100 patches, and 1 vs 4 OpenMP
 threads (§6, `test_gridded_multipatch_*`, `test_gridded_openmp_matches_serial`).
 
 Measured 2026-12-20 on the maintainer's implementation (default build, no
