@@ -1,9 +1,10 @@
 # Gridded met forcing — spatial interpolation fix
 
 *Status: **PR 1 (bilinear fix, `spatial_interp` switch, `set_storm` axis
-checks) implemented and verified; PR 2 plan decided, invariance tests and PR 1
-baseline profile in place; PR 2 implementation pending**. Branch
-`met-interp-bilinear` @ `0f4b09b6` (2026-12-18); upstream PR not yet opened.*
+checks) implemented and verified; PR 2 implemented, passing all tests,
+reproducing PR 1 bit for bit and removing the data-grid cost; review
+pending**. Branch `met-interp-bilinear` (2026-12-20); upstream PR not yet
+opened. Priority follow-up: patch/extent intersection asymmetry.*
 
 The mathematics, floating-point requirements and pseudocode for PR 1 (and the
 constraints they place on PR 2) are in
@@ -344,6 +345,47 @@ Tests go in first and pass on PR 1, which is the reference.
     of a second).
 
 - [ ] PR 2 implementation (maintainer) + verification + after profile.
+  2026-12-20 draft: `set_data_fields` dispatches to `set_data_fields_legacy`
+  (old loop, moved unchanged) or `set_data_fields_bilinear` (theory §5.7 A7:
+  per-patch `ix/jy/wx/wy` tables, rank-3 block `B(3, i0:i1, j0:j1)`, pure
+  `time_interval`, start-time check in the caller). Verified so far: 29/29
+  tests in `test_met_forcing_aux.py` (incl. multi-patch and 4-thread OpenMP
+  exact equality); `aux_owi.txt`, `aux_data.txt` reproduced bit for bit
+  (default build). Since then: early `return` on the no-intersection branch
+  added; `storm` is `intent(in)` in the bilinear routine; `spatial_interp`'s
+  bilinear branch removed (it is legacy-only now); routines regrouped into a
+  legacy block (`set_data_fields_legacy`, `storm_index`, `interp_time`,
+  `spatial_interp`, `find_nearest`) and a bilinear block
+  (`set_data_fields_bilinear`, `time_interval`, `bracket`, `weight`).
+  Re-verified 2026-12-20: 29/29, goldens bit for bit. Open: review.
+
+  After profile (2026-12-20, same machine and settings as the baseline, seed
+  0; Fortran = draft on `ec933d0e`):
+
+  | data spacing | bilinear PR 1 (run 1 / 2) | bilinear PR 2 | legacy |
+  |---|---|---|---|
+  | 0.1° | 19.87 / 19.89 s | 11.08 s | — |
+  | 0.125° | 17.26 / 17.26 s | 10.99 s | — |
+  | 0.25° | 13.44 / 13.57 s | 10.84 s | 45.25 s |
+  | 0.5° | 12.29 / 12.35 s | 10.87 s | 27.39 s |
+  | 1.0° | 11.97 / 11.96 s | 10.83 s | 18.71 s |
+  | 1.5° | 11.83 / 11.82 s | 10.85 s | 16.63 s |
+
+  Excess of 0.1° over 1.5° drops from 8.04 / 8.07 s (40%) to 0.22 s (2%),
+  about the estimated OWI read cost; the product-model slope drops from
+  2.86e-5 to 8.4e-7 s per data point (34×). T₀ also drops by ≈ 1.1 s
+  (11.95 → 10.84 s): the per-cell binary searches (3 per cell in PR 1) are
+  gone. Net: 1.8× faster than PR 1 at 0.1°, 4.2× faster than legacy at
+  0.25°. Legacy is unchanged (excess 28.6 s, 63%), as expected.
+- [ ] **Priority follow-up PR** (maintainer decision 2026-12-20; OmniFocus,
+  flagged): the patch/extent intersection test (from PR 1,
+  both paths) uses `xlower`/`ylower` without the low-side ghost cells but
+  `xhi`/`yhi` with the high-side ones, so low-side ghost cells of a patch just
+  past the data's high edge get ambient instead of forcing. Fixing it changes
+  results, so it is a separate change.
+- [x] `spatial_interp`'s `interp_code == 1` branch removed (2026-12-20);
+  the bilinear path evaluates inline. The function is legacy-only and goes
+  with legacy in v5.16.
 - [ ] Follow-up, outside PR 1: time-matching tolerance. `TRACKING_TOLERANCE =
   1e-10_wp` (gridded) and `1d-10` (parametric) are absolute tolerances in
   seconds. Above |t| ~ 5e5 s they are already below one ulp, so they act as

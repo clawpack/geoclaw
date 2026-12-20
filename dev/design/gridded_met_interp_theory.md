@@ -488,6 +488,12 @@ dependent. (A3) excludes NaN, so no guard is placed in the hot path.
 
 ### 5.3 A3: `spatial_interp` (the PR 1 kernel)
 
+*After PR 2 (2026-12-20): this evaluation is done inline in
+`set_data_fields_bilinear` from per-patch tables (A7c), and the `interp_code ==
+1` branch was removed from `spatial_interp`. `spatial_interp` is now the legacy
+stencil only and goes with legacy in v5.16. This section is kept as the
+definition of the operator.*
+
 Same interface as today: `pure`, arguments `(storm, x, y, F)`, returns a real.
 No caller changes.
 
@@ -669,13 +675,10 @@ and the stored fields are $u^k, v^k, p^k$ for $k = 1, \dots, M$.
 #### A7a: time interval
 
 ```text
-subroutine time_interval(tau, M, t, k, wt, hold)
+pure subroutine time_interval(tau, M, t, k, wt, hold)
     # in:  integer tau(:)  -- storm%time, integer seconds, strictly increasing, M >= 2
-    #      real(wp) t
+    #      real(wp) t      -- caller guarantees t >= tau(1) - TRACKING_TOLERANCE
     # out: integer k, real(wp) wt, logical hold   (all always defined)
-    if t < tau(1) - TRACKING_TOLERANCE:
-        print message ; stop 1               # cannot happen today (set_storm checks t0, t increases);
-                                             # without it, k = 1 and wt < 0 would extrapolate silently
     if t >= tau(M):
         k = M ; wt = 0 ; hold = true         # hold the last field, no weight
         return
@@ -685,6 +688,12 @@ subroutine time_interval(tau, M, t, k, wt, hold)
 ```
 
 * Three outputs of different types, so a subroutine, not a function.
+* **`pure`, so the start-time check is in the caller.** `stop` is not allowed
+  in a `pure` procedure before Fortran 2018 (`error stop`), and GeoClaw does
+  not require a 2018 compiler. `set_data_fields_bilinear` is not pure, so it
+  checks `t < tau(1) - TRACKING_TOLERANCE` (print, `stop 1`) before the call.
+  It cannot happen today (`set_storm` checks the start time and $t$ only
+  increases), but without it $k = 1$ and $w_t < 0$ would extrapolate silently.
 * **Casts.** Fortran promotes integers to real in mixed-mode arithmetic
   (`t - tau(k)`, `t >= tau(M)`), so the weight needs no explicit casts.
   Actual arguments are *not* converted, so `bracket`'s `real(wp) :: a(:)`
@@ -757,7 +766,8 @@ subroutine set_data_fields_bilinear(maux, mbc, mx, my, xlower, ylower,
     ext, ramp_eff as in the legacy routine
 
     if patch does not intersect ext:             # same test as legacy
-        aux(wind) = 0 ; aux(pressure) = Pa ; return
+        aux(wind) = 0 ; aux(pressure) = Pa
+        return                                   # required: see the note below
 
     # 1. per-column and per-row lookup tables (separability)
     for i = 1-mbc .. mx+mbc:
@@ -774,6 +784,7 @@ subroutine set_data_fields_bilinear(maux, mbc, mx, my, xlower, ylower,
     j0 = minval(jy) ; j1 = maxval(jy) + 1
 
     # 3. time: A7a, then A7b into B(1:3, i0:i1, j0:j1)
+    if t < tau(1) - TRACKING_TOLERANCE: print message ; stop 1
     call time_interval(storm%time, size(storm%time), t, k, wt, hold)
     allocate B(3, i0:i1, j0:j1) ; fill by A7b
 
@@ -807,6 +818,12 @@ subroutine set_data_fields_bilinear(maux, mbc, mx, my, xlower, ylower,
 * **Evaluation.** The three-line evaluation is A3 without the search. Moving it
   into a small `pure` function `bilinear(B, i, j, wx, wy)` is fine as long as
   the operand order stays the same.
+* **The early `return` is required, not only an optimization.** The
+  intersection test (kept from PR 1) uses `xlower`/`ylower`, which exclude the
+  low-side ghost cells, but `xhi`/`yhi` include the high-side ones. A patch
+  just past the high edge of `ext` can therefore fail the test while its
+  low-side ghost cells lie inside `ext`. PR 1 sets those to ambient. Without
+  the `return` the cell loop would force them, which differs from PR 1.
 * **Out-of-extent columns.** Columns outside `ext` still get clamped table
   entries (`ix` $= 1$ or $N_x - 1$), so they can widen $\mathcal B$ by at most one
   data cell on each side. Their cells are skipped by `point_in_rectangle`, as
@@ -829,6 +846,11 @@ new loop than in the old one, so PR 1 and PR 2 are compared at round-off (the
 goldens, RTOL/ATOL), not bitwise. That matches the §5.3 review rule. Bitwise
 checks are made within one build: one patch vs 16 patches, and 1 vs 4 OpenMP
 threads (§6, `test_gridded_multipatch_*`, `test_gridded_openmp_matches_serial`).
+
+Measured 2026-12-20 on the maintainer's implementation (default build, no
+`-O`, gfortran 16.2, Apple M5): `aux_owi.txt` and `aux_data.txt` reproduced
+bit for bit (3600/3600 values each), and all 29 tests in
+`test_met_forcing_aux.py` pass.
 
 ---
 
