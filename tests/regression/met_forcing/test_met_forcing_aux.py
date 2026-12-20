@@ -1015,20 +1015,32 @@ def test_set_storm_rejects_single_point_axis(tmp_path, netcdf_xgeoclaw, capfd):
 @pytest.mark.storm
 @pytest.mark.netcdf
 def test_set_storm_rejects_descending_longitude(tmp_path, netcdf_xgeoclaw,
-                                                capfd):
+                                                capfd, monkeypatch):
     """Descending longitude must be rejected (theory doc A4).
 
     Only latitude is flipped at read time.  With descending longitude the
-    data extent is inverted, so today no cell is "inside" and the run silently
-    gets no forcing.
+    data extent is inverted, so without the check no cell is "inside" and the
+    run silently gets no forcing.
+
+    Python now rejects the file when the descriptor is written
+    (``MetInspector._check_grid_layout``).  The Fortran check stays as the
+    backstop for descriptors written by hand or by older versions, so it is
+    tested with the Python check switched off.
     """
     pytest.importorskip("xarray")
     pytest.importorskip("netCDF4")
+    from clawpack.geoclaw.netcdf_utils import MetInspector
+
     lon = 5.25 - 0.5 * np.arange(22)
     lat = 14.75 + 0.5 * np.arange(22)
     LON, LAT = np.meshgrid(lon, lat, indexing="xy")
-    storm_path = _write_static_netcdf(tmp_path, lon, lat,
-                                      _static_fields(LON, LAT))
+    fields = _static_fields(LON, LAT)
+    with pytest.raises(ValueError, match="longitude.*strictly increasing"):
+        _write_static_netcdf(tmp_path / "python", lon, lat, fields)
+
+    monkeypatch.setattr(MetInspector, "_check_grid_layout",
+                        lambda self, x_name, y_name: None)
+    storm_path = _write_static_netcdf(tmp_path, lon, lat, fields)
     _expect_set_storm_error(capfd, tmp_path / "run", storm_path,
                             netcdf_xgeoclaw, "longitude", "strictly increasing")
 

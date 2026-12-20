@@ -1675,7 +1675,9 @@ class MetInspector(NetCDFInspector):
                 raise ValueError(
                     f"Variable '{var_name}' (role '{role}') has dims {dims} "
                     f"but '{ref_var_name}' (role '{ref_role}') has dims {ref_dims}.  "
-                    f"All met variables must share the same grid."
+                    f"All met variables must share the same grid; staggered "
+                    f"fields (e.g. Arakawa C or B grids) must be interpolated "
+                    f"onto common nodes before the run."
                 )
             # Verify that the expected coordinate dims are actually present
             for coord_name, label in [
@@ -1688,6 +1690,90 @@ class MetInspector(NetCDFInspector):
                         f"Variable '{var_name}' dims {dims} do not include the "
                         f"{label} coordinate '{coord_name}'."
                     )
+
+    # ------------------------------------------------------------------
+    # Grid layout check
+    # ------------------------------------------------------------------
+
+    _REGRID_HINT = ("GeoClaw reads gridded met forcing only on a rectilinear "
+                    "grid (two 1-D coordinate axes, all fields on the same "
+                    "nodes); regrid the data once before the run.")
+
+    def _grid_mapping_name(self, var_name: str) -> Optional[str]:
+        """CF grid_mapping_name of the grid mapping *var_name* points to."""
+        var = self.ds[var_name]
+        ref = var.attrs.get('grid_mapping', var.encoding.get('grid_mapping'))
+        if not ref:
+            return None
+        ref = str(ref).split(':')[0].strip()
+        if ref not in self.ds.variables:
+            return None
+        return self.ds[ref].attrs.get('grid_mapping_name')
+
+    def _check_grid_layout(self, x_name: str, y_name: str) -> None:
+        """Raise ValueError unless the met grid is rectilinear.
+
+        Rejects, with a message naming the layout: 2-D (curvilinear)
+        coordinates, unstructured / reduced grids (longitude and latitude
+        along one shared dimension), and rotated-pole grids.  Then checks the
+        axes the Fortran ``set_storm`` will check: at least 2 points,
+        longitude strictly increasing (as stored, or after the 0-360 ->
+        -180-180 shift the Fortran applies), latitude strictly monotone (a
+        descending axis is flipped on read).  Staggered fields are caught by
+        ``_check_variable_consistency``; a longitude seam inside the cropped
+        domain by the Fortran.  See dev/design/gridded_met_interp_theory.md
+        sections 1.5 and 1.6.
+        """
+        x, y = self.ds[x_name], self.ds[y_name]
+        for coord, label in ((x, 'longitude'), (y, 'latitude')):
+            if coord.ndim >= 2:
+                raise ValueError(
+                    f"The {label} coordinate '{coord.name}' in '{self.path}' "
+                    f"is {coord.ndim}-D with dims {coord.dims}: a 2-D "
+                    f"(curvilinear) grid, e.g. a Lambert conformal or polar "
+                    f"stereographic model grid.  {self._REGRID_HINT}")
+        if x.ndim == 1 and y.ndim == 1 and x.dims == y.dims:
+            raise ValueError(
+                f"Longitude '{x_name}' and latitude '{y_name}' in "
+                f"'{self.path}' share the dimension '{x.dims[0]}': an "
+                f"unstructured or reduced (e.g. reduced Gaussian) grid.  "
+                f"{self._REGRID_HINT}")
+
+        rotated_std = {'grid_longitude', 'grid_latitude'}
+        if (x.attrs.get('standard_name') in rotated_std
+                or y.attrs.get('standard_name') in rotated_std
+                or any(self._grid_mapping_name(v) ==
+                       'rotated_latitude_longitude'
+                       for v in self.variable_map.values()
+                       if v in self.ds)):
+            raise ValueError(
+                f"'{self.path}' is on a rotated-pole grid: its axes are "
+                f"rotated longitude/latitude, not true ones.  Rotate the "
+                f"coordinates and the wind vectors back to true "
+                f"north/east.  {self._REGRID_HINT}")
+
+        if x.dims != (x_name,) or y.dims != (y_name,):
+            return          # not dimension coordinates: left to later checks
+        lon = np.asarray(x.values, dtype=float)
+        lat = np.asarray(y.values, dtype=float)
+        for vals, label in ((lon, 'longitude'), (lat, 'latitude')):
+            if vals.size < 2:
+                raise ValueError(
+                    f"The {label} axis in '{self.path}' has {vals.size} "
+                    f"point(s); bilinear interpolation needs at least 2.")
+        shifted = np.where(lon > 180.0, lon - 360.0, lon)
+        if not (np.all(np.diff(lon) > 0) or np.all(np.diff(shifted) > 0)):
+            raise ValueError(
+                f"The longitude axis '{x_name}' in '{self.path}' must be "
+                f"strictly increasing (as stored, or after mapping 0-360 to "
+                f"-180-180); reverse it and the matching field dimension, "
+                f"and remove repeated values.")
+        dlat = np.diff(lat)
+        if not (np.all(dlat > 0) or np.all(dlat < 0)):
+            raise ValueError(
+                f"The latitude axis '{y_name}' in '{self.path}' must be "
+                f"strictly monotone (either direction); it has repeated "
+                f"values or changes direction.")
 
     # ------------------------------------------------------------------
     # Ensemble dimension check
@@ -1950,6 +2036,10 @@ class MetInspector(NetCDFInspector):
         standard_name first, then common variable names).
         """
         self.variable_map = self._resolve_variable_map(self.variable_map)
+
+        # Reject unsupported grid layouts before anything reads the
+        # coordinates as 1-D axes.
+        self._check_grid_layout(self._find_x_name(), self._find_y_name())
 
         # Use the first variable for base coordinate detection
         primary_var = next(iter(self.variable_map.values()))

@@ -30,6 +30,13 @@ class GriddedMetForcing(CheckedSettings):
     ``crop_extent`` must be ``[x1, x2, y1, y2]`` increasing in both
     coordinates, or ``None``; ``x_shift``/``y_shift`` are floats; and a name
     that is not a setting (``crop_exent``) raises ``AttributeError``.
+
+    Supported data layout: a rectilinear grid, i.e. two 1-D coordinate axes
+    (uniform or not; latitude in either direction; longitude increasing, in
+    -180..180 or 0..360) with all three fields on the same nodes.  Curvilinear
+    (2-D coordinates), unstructured or reduced, rotated-pole and staggered
+    data are rejected by :meth:`write_data` and must be regridded before the
+    run.  OWI files must also be uniformly spaced.
     """
 
     __slots__ = ('meta', 'scaling', 'storm_time_scale', 'crop_extent',

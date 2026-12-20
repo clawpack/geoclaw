@@ -174,16 +174,32 @@ time, and the run then gets the cheap, separable rectilinear path. The regrid is
 itself an interpolation step, so it adds its own error. It should target a grid
 at least as fine as the source and be done once, with the method recorded.
 
-**Making this visible to users.** Today nothing tells a user that their layout
-is unsupported until results look wrong. Proposed, outside PR 1:
+**Making this visible to users.** Until 2026-12-20 nothing told a user that
+their layout was unsupported until results looked wrong. Now:
 
-* **Python check at write time** (`GriddedMetForcing`): reject 2-D coordinate
-  arrays, and field shapes that do not match `(len(lon), len(lat))` per time,
-  with a message that names this section's conversion.
-* **User docs**: a "supported met data layouts" section in the gridded
-  met-forcing page planned in `met_forcing_docs_plan.md` (work item B), with
-  this table.
-* The Fortran preconditions (A4) catch the seam case after the fact.
+* **netCDF, when the descriptor is written** (`MetInspector._check_grid_layout`,
+  run by `GriddedMetForcing.write_data`): rejects 2-D (curvilinear)
+  coordinates, unstructured / reduced grids (longitude and latitude along one
+  dimension), and rotated-pole grids (CF `grid_longitude`/`grid_latitude`
+  axes or a `rotated_latitude_longitude` grid mapping), each with a message
+  that names the layout and asks for a regrid. It also checks the axes as A4
+  will: at least 2 points, longitude strictly increasing as stored or after
+  the 0–360 → −180–180 shift, latitude strictly monotone. Staggered fields
+  were already rejected (fields on different dimensions); the message now
+  names staggering.
+* **OWI, when the files are written** (`data_storms.write_owi`, before any
+  file is opened): 1-D, strictly increasing axes with at least 2 points;
+  uniform spacing to within half the header's last digit (5e-5°, which
+  single-precision axes pass); fields of shape `(nt, ny, nx)`. Transposed
+  fields are caught unless `nx == ny`.
+* **Not checked in Python:** a projected grid (1-D `projection_x_coordinate`
+  axes in metres, 2-D lon/lat alongside) is rectilinear and is accepted; it is
+  only correct with a Cartesian domain (`coordinate_system = 1`), which the
+  descriptor writer does not know. The seam inside the *cropped* domain is
+  left to the Fortran preconditions (A4), which see the crop.
+* **User docs** (still to do): a "supported met data layouts" section in the
+  gridded met-forcing page planned in `met_forcing_docs_plan.md` (work item
+  B), with this table.
 
 ---
 

@@ -724,6 +724,63 @@ def test_owi_roundtrip(tmp_path):
     assert data_storms.read_owi_start_time(pre) == d.time[0]
 
 
+def _owi_with(**changes):
+    """``_make_owi_data()`` with some attributes replaced."""
+    import dataclasses
+    return dataclasses.replace(_make_owi_data(), **changes)
+
+
+@pytest.mark.python
+@pytest.mark.storm
+@pytest.mark.parametrize("changes, match", [
+    pytest.param(
+        lambda d: dict(longitude=np.tile(d.longitude, (d.latitude.size, 1))),
+        r"longitude.*1-D", id="lon-2d"),
+    pytest.param(
+        lambda d: dict(wind_u=d.wind_u.transpose(0, 2, 1).copy()),
+        r"wind_u.*shape", id="wind_u-transposed"),
+    pytest.param(
+        lambda d: dict(pressure=d.pressure[:-1]),
+        r"pressure.*shape", id="pressure-missing-time"),
+    pytest.param(
+        lambda d: dict(longitude=d.longitude + np.array([0, 0, 0.05, 0, 0])),
+        r"longitude.*uniform", id="lon-non-uniform"),
+    pytest.param(
+        lambda d: dict(latitude=d.latitude[::-1].copy()),
+        r"latitude.*increasing", id="lat-descending"),
+    pytest.param(
+        lambda d: dict(longitude=d.longitude[:1], wind_u=d.wind_u[..., :1],
+                       wind_v=d.wind_v[..., :1], pressure=d.pressure[..., :1]),
+        r"longitude.*at least 2", id="lon-single-point"),
+])
+def test_write_owi_rejects_unsupported_layout(tmp_path, changes, match):
+    """write_owi refuses data the OWI format (one SW corner, one DX/DY, fields
+    ordered (time, lat, lon)) cannot represent, instead of writing a file that
+    the Fortran reader would misplace."""
+    from clawpack.geoclaw.met import data_storms
+
+    data = _owi_with(**changes(_make_owi_data()))
+    pre, win = tmp_path / "x.PRE", tmp_path / "x.WIN"
+    with pytest.raises(ValueError, match=match):
+        data_storms.write_owi(data, pre, win)
+    assert not pre.exists() and not win.exists()
+
+
+@pytest.mark.python
+@pytest.mark.storm
+def test_write_owi_accepts_single_precision_axes(tmp_path):
+    """Axes stored in float32 are uniform only to ~1e-7 relative (theory doc
+    section 1.5); at 0.1 deg spacing near 280 deg that is ~3e-5 deg, below the
+    4-decimal DX the OWI header can carry, so they must still be accepted."""
+    from clawpack.geoclaw.met import data_storms
+
+    d = _make_owi_data(nx=5)
+    lon = (280.0 + 0.1 * np.arange(5)).astype(np.float32).astype(float)
+    assert np.ptp(np.diff(lon)) > 0          # genuinely jittered
+    data_storms.write_owi(_owi_with(longitude=lon), tmp_path / "x.PRE",
+                          tmp_path / "x.WIN")
+
+
 @pytest.mark.python
 @pytest.mark.storm
 def test_owi_written_format_is_80_col(tmp_path):
