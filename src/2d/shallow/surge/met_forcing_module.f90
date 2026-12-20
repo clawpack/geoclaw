@@ -97,7 +97,7 @@ module met_forcing_module
             implicit none
             integer, intent(in) :: maux, mbc, mx, my
             real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
-            type(gridded_met_forcing_type), intent(inout) :: storm
+            type(gridded_met_forcing_type), intent(in) :: storm
             integer, intent(in) :: wind_index, pressure_index
             real(kind=8), intent(inout) :: aux(maux,1-mbc:mx+mbc,1-mbc:my+mbc)
         end subroutine set_data_fields_def
