@@ -4,7 +4,7 @@
 checks) implemented and verified; PR 2 implemented, passing all tests,
 reproducing PR 1 bit for bit and removing the data-grid cost; review
 pending**. Branch `met-interp-bilinear` (2026-12-20); upstream PR not yet
-opened. Next in this PR: patch/extent intersection asymmetry (test red).*
+opened.*
 
 The mathematics, floating-point requirements and pseudocode for PR 1 (and the
 constraints they place on PR 2) are in
@@ -377,8 +377,13 @@ Tests go in first and pass on PR 1, which is the reference.
   (11.95 → 10.84 s): the per-cell binary searches (3 per cell in PR 1) are
   gone. Net: 1.8× faster than PR 1 at 0.1°, 4.2× faster than legacy at
   0.25°. Legacy is unchanged (excess 28.6 s, 63%), as expected.
-- [ ] **Patch/extent intersection asymmetry** (maintainer decision
-  2026-12-20: fix in this PR as a separate commit; OmniFocus, flagged). The
+- [x] **Patch/extent intersection asymmetry** (maintainer decision
+  2026-12-20: fix in this PR as a separate commit; bilinear path only, legacy
+  keeps the old test so it still reproduces v5.15.0 exactly).
+  Fixed 2026-12-20: the patch box uses `xlower - (mbc - 0.5) dx` and
+  `ylower - (mbc - 0.5) dy`. Verified: 31/31 in `test_met_forcing_aux.py`
+  (both `past_data_edge` cases now pass); `aux_owi.txt` and `aux_data.txt`
+  unchanged, bit for bit (their data covers the whole domain). The
   test that skips patches outside the data (pre-existing, both paths) uses
   `xlower`/`ylower` without the low-side ghost cells but `xhi`/`yhi` with the
   high-side ones, so low-side ghost cells of a patch just past the data's high

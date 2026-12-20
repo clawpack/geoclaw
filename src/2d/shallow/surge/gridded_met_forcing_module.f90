@@ -1232,19 +1232,22 @@ contains
         integer :: ix(1-mbc:mx+mbc), jy(1-mbc:my+mbc) 
         integer :: field_indices(3)
         logical :: hold
-        real(kind=wp) :: xhi, yhi, ext(4), r0, r1, wt, d, ramp_eff, ramp
+        real(kind=wp) :: xlo, ylo, xhi, yhi, ext(4)
+        real(kind=wp) :: r0, r1, wt, d, ramp_eff, ramp
         real(kind=wp), dimension(1-mbc:mx+mbc) :: xc, wx
         real(kind=wp), dimension(1-mbc:my+mbc) :: yc, wy
         real(kind=wp), allocatable :: B(:, :, :)
 
         ! Skip the patch entirely if it does not overlap the data extent.
+        xlo = xlower - (mbc - 0.5d0) * dx
+        ylo = ylower - (mbc - 0.5d0) * dy
         xhi = xlower + (mx + mbc - 0.5d0) * dx
         yhi = ylower + (my + mbc - 0.5d0) * dy
         ext = [storm%longitude(1), storm%latitude(1),                          &
                storm%longitude(size(storm%longitude)),                         &
                storm%latitude(size(storm%latitude))]
         ramp_eff = merge(ramp_width, 0.0d0, has_crop)
-        if (.not.rects_intersect([xlower, ylower, xhi, yhi], ext)) then
+        if (.not.rects_intersect([xlo, ylo, xhi, yhi], ext)) then
             aux(wind_index:wind_index+1, :, :) = 0.0_wp
             aux(pressure_index, :, :) = Pa
             return

@@ -765,9 +765,12 @@ subroutine set_data_fields_bilinear(maux, mbc, mx, my, xlower, ylower,
     b = storm%latitude  ; Ny = size(b)
     ext, ramp_eff as in the legacy routine
 
-    if patch does not intersect ext:             # same test as legacy
+    # patch box from the outermost ghost-cell centres on BOTH sides
+    xlo = xlower - (mbc - 0.5) * dx ; xhi = xlower + (mx + mbc - 0.5) * dx
+    ylo = ylower - (mbc - 0.5) * dy ; yhi = ylower + (my + mbc - 0.5) * dy
+    if [xlo, ylo, xhi, yhi] does not intersect ext:
         aux(wind) = 0 ; aux(pressure) = Pa
-        return                                   # required: see the note below
+        return
 
     # 1. per-column and per-row lookup tables (separability)
     for i = 1-mbc .. mx+mbc:
@@ -818,12 +821,19 @@ subroutine set_data_fields_bilinear(maux, mbc, mx, my, xlower, ylower,
 * **Evaluation.** The three-line evaluation is A3 without the search. Moving it
   into a small `pure` function `bilinear(B, i, j, wx, wy)` is fine as long as
   the operand order stays the same.
-* **The early `return` is required, not only an optimization.** The
-  intersection test (kept from PR 1) uses `xlower`/`ylower`, which exclude the
-  low-side ghost cells, but `xhi`/`yhi` include the high-side ones. A patch
-  just past the high edge of `ext` can therefore fail the test while its
-  low-side ghost cells lie inside `ext`. PR 1 sets those to ambient. Without
-  the `return` the cell loop would force them, which differs from PR 1.
+* **Patch box includes the ghost cells on both sides.** The test inherited
+  from PR 1 used `xlower`/`ylower` (no low-side ghost cells) but `xhi`/`yhi`
+  (with the high-side ones). A patch just past the high edge of `ext` then
+  failed the test while its low-side ghost cells lay inside `ext`, and those
+  ghosts got ambient values instead of the forcing the neighbouring patch
+  computes at the same points. `rpn2_geoclaw` reads the ghost pressure at the
+  patch interface, so the solution depended on the patch layout
+  (`test_gridded_patch_past_data_edge_matches_single`). Fixed 2026-12-20 in
+  the bilinear path only. The legacy path keeps the old test so that it still
+  reproduces v5.15.0 exactly; it goes in v5.16.
+* **The early `return` matters.** Without it, the cell loop would still run
+  on a patch that misses the data. The result is the same (every cell is
+  outside `ext`), but the tables and the block are wasted work.
 * **Out-of-extent columns.** Columns outside `ext` still get clamped table
   entries (`ix` $= 1$ or $N_x - 1$), so they can widen $\mathcal B$ by at most one
   data cell on each side. Their cells are skipped by `point_in_rectangle`, as
