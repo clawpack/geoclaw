@@ -155,11 +155,13 @@ def _make_bowl_netcdf_topography(output_dir: Path, variant: str = "standard") ->
             longitudes[:] = x
             elevations[:] = Z
 
-    elif variant == "km":
+    elif variant in ("km", "assume_km"):
         # Same bathymetry, but elevation stored in kilometers (units='km').
         # The descriptor scale_factor (1000) must convert it to meters on the
         # Fortran read, reproducing the meters baseline exactly.  Exercises the
-        # Fortran-side unit scaling for topo_type=4.
+        # Fortran-side unit scaling for topo_type=4.  "assume_km" writes the
+        # same values with *no* units attribute; setrun's
+        # TopoFile(assume_units='km') must supply the same scale_factor.
         with netCDF4.Dataset(output_dir / filename, "w") as out:
             out.createDimension("lat", len(topo.y))
             out.createDimension("lon", len(topo.x))
@@ -167,7 +169,8 @@ def _make_bowl_netcdf_topography(output_dir: Path, variant: str = "standard") ->
             latitudes = out.createVariable("lat", "f8", ("lat",))
             longitudes = out.createVariable("lon", "f8", ("lon",))
             elevations = out.createVariable("elevation", "f8", ("lat", "lon"))
-            elevations.units = "km"
+            if variant == "km":
+                elevations.units = "km"
 
             latitudes[:] = topo.y
             longitudes[:] = topo.x
@@ -180,7 +183,8 @@ def _make_bowl_netcdf_topography(output_dir: Path, variant: str = "standard") ->
 @pytest.mark.regression
 @pytest.mark.netcdf
 @pytest.mark.parametrize("variant", ["standard", "dim_order", "cf_compliant",
-                                     "cropped", "coarsened", "km"])
+                                     "cropped", "coarsened", "km",
+                                     "assume_km"])
 def test_bowl_slosh_netcdf(tmp_path: Path, save: bool, variant: str,
                            bowl_netcdf_xgeoclaw: Path) -> None:
     """
@@ -207,6 +211,11 @@ def test_bowl_slosh_netcdf(tmp_path: Path, save: bool, variant: str,
                  points a coarsen=2 subsample must skip; exercises the strided
                  NetCDF read (tp_coarsen for topo_type=4) with detection power
                  against a missed or mis-indexed stride.
+    km           Elevation stored in km with units='km'; exercises the
+                 descriptor scale_factor applied by Fortran.
+    assume_km    The same km values with no units attribute, stated in setrun
+                 as TopoFile(assume_units='km'); exercises the setrun path to
+                 the same scale_factor.
     """
     pytest.importorskip("netCDF4")
 
@@ -229,6 +238,10 @@ def test_bowl_slosh_netcdf(tmp_path: Path, save: bool, variant: str,
         # variant writer); the subsample then lands on the standard grid.
         topo_entry.crop_extent = [-3.1, 3.1, -3.5, 2.5]
         runner.rundata.topo_data.topofiles = [topo_entry]
+
+    if variant == "assume_km":
+        runner.rundata.topo_data.topofiles = [
+            topotools.TopoFile("bowl.nc", 4, assume_units="km")]
 
     runner.write_data()
 

@@ -308,6 +308,11 @@ converts; `MetInspector.assume_units` takes a dict, with the bool deprecated.
 `units_policy.md` and the `UNITS_POLICY` registry are the record. The text
 below is the plan as written before #755.
 
+*Follow-up (2026-12-14, branch `assume-units-setrun`):* the override was not
+reachable from setrun.py, since `make data` built its inspectors without it.
+`TopoFile`/`DTopoFile.assume_units` and `Storm.met_assume_units` (netCDF only)
+close that; see `topo_recipe.md` and rule 2 in `units_policy.md`.
+
 *Originally:* **Owner: unassigned. Opened by clawpack/geoclaw#741.** Policy itself lives in
 `units_policy.md`; this entry records only what that PR deliberately left open.
 

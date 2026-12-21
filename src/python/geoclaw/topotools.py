@@ -2432,7 +2432,8 @@ class TopoFile(coordinate_tools.InputRecipe):
         entry.crop_extent = [-124.1, -123.9, 46.8, 46.9]
 
     The settings (``crop_extent``, ``coarsen``, ``buffer``, ``align``,
-    ``x_shift``, ``y_shift``, ``z_shift``, ``negate_z``) are described on
+    ``x_shift``, ``y_shift``, ``z_shift``, ``negate_z``, ``assume_units``)
+    are described on
     :class:`coordinate_tools.InputRecipe` and :meth:`Topography.read`.  A
     misspelled name raises ``AttributeError`` and an invalid value raises
     ``ValueError`` when it is set.
@@ -2464,6 +2465,9 @@ class TopoFile(coordinate_tools.InputRecipe):
         """
         if self.path is None:
             raise ValueError("TopoFile.path is not set")
+        self._check_assume_units_type(
+            self.topo_type if self.topo_type is not None
+            else determine_topo_type(self.path))
         topo = Topography()
         topo.read(self.path, topo_type=self.topo_type, **self.settings(),
                   **kwargs)

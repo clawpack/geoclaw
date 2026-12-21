@@ -35,7 +35,7 @@ class GriddedMetForcing(CheckedSettings):
                  'ramp_width', 'x_shift', 'y_shift',
                  'met_x_name', 'met_y_name', 'met_time_name', 'met_lon_wrap',
                  'met_y_increasing', 'met_fill_value', 'met_fill_action',
-                 'met_time_offset', 'met_variable_map')
+                 'met_time_offset', 'met_variable_map', 'met_assume_units')
 
     # Units documented by each gridded storm format, used as a fallback for a
     # NetCDF met variable that carries no CF 'units' attribute.  OWI/NWS13
@@ -80,6 +80,47 @@ class GriddedMetForcing(CheckedSettings):
         self.met_fill_action = None
         self.met_time_offset = None
         self.met_variable_map = {}
+
+        # NetCDF only: {role: unit} for forcing variables with no CF 'units'
+        # attribute, e.g. {'pressure': 'mbar'}; treated as if the file had
+        # declared it (so it converts).  Roles are 'wind_u', 'wind_v' and
+        # 'pressure'.  None (default) means a missing unit raises at write.
+        # Not stored in the descriptor: the resolved unit is written as each
+        # variable's scale_factor, so read_data() leaves this None.
+        self.met_assume_units = None
+
+    _MET_ROLES = ('wind_u', 'wind_v', 'pressure')
+
+    def _check_met_assume_units(self, value):
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError(
+                f"met_assume_units must be a {{role: unit}} dict such as "
+                f"{{'pressure': 'mbar'}}, got {value!r}")
+        from clawpack.geoclaw.netcdf_utils import (
+            GEOCLAW_NETCDF_UNITS, _normalize_cf_unit, _unit_matches_contract)
+        from clawpack.geoclaw.units import units as _units
+        # The unit family each role's contract belongs to.
+        families = {'wind_u': 'speed', 'wind_v': 'speed',
+                    'pressure': 'pressure'}
+        checked = {}
+        for role, unit in value.items():
+            if role not in self._MET_ROLES:
+                raise ValueError(
+                    f"met_assume_units has unknown role {role!r}; the roles "
+                    f"are {', '.join(self._MET_ROLES)}")
+            contract = GEOCLAW_NETCDF_UNITS[role]
+            if (not isinstance(unit, str) or not
+                    (_unit_matches_contract(unit, contract)
+                     or _normalize_cf_unit(unit)
+                     in _units[families[role]])):
+                raise ValueError(
+                    f"met_assume_units[{role!r}] = {unit!r} is not a "
+                    f"{families[role]} unit GeoClaw recognizes; use one of "
+                    f"{', '.join(_units[families[role]])}")
+            checked[role] = unit
+        return checked
 
     # Shared bookkeeping (proxied through ``_Meta``).
     @property
@@ -317,6 +358,11 @@ class GriddedMetForcing(CheckedSettings):
             data_file.write(f"{str(self.x_shift).ljust(20)} # Met x_shift (domain = file + shift)\n")
             data_file.write(f"{str(self.y_shift).ljust(20)} # Met y_shift (domain = file + shift)\n")
             data_file.write("# Format Data Information\n")
+            if file_format != 2 and self.met_assume_units:
+                raise ValueError(
+                    "met_assume_units applies only to netCDF met forcing "
+                    "(file_format 'netcdf'/'nws13'); OWI/ASCII files are "
+                    "read in their format's documented units.")
             if file_format == 1:
                 # Check number of file paths
                 if len(self.file_paths)%2 != 0:
@@ -332,6 +378,12 @@ class GriddedMetForcing(CheckedSettings):
                 from clawpack.geoclaw.netcdf_utils import (
                     MetInspector, DescriptorWriter)
 
+                if met_inspector is not None and self.met_assume_units:
+                    raise ValueError(
+                        "met_assume_units is set, but write_data() was "
+                        "given a met_inspector, which resolves units itself. "
+                        "Pass assume_units= to the MetInspector, or drop "
+                        "met_inspector.")
                 if met_inspector is None:
                     # MetInspector auto-discovers met roles (CF standard_name
                     # first, then common variable names); explicit var_mapping
@@ -342,12 +394,19 @@ class GriddedMetForcing(CheckedSettings):
                     # not needed.  format_units supplies the storm format's
                     # documented units (e.g. NWS13/OWI pressure = mbar) for any
                     # variable that carries no CF 'units' attribute.
-                    _fmt_units = self._met_format_units.get(
-                        str(self.file_format).lower())
+                    # met_assume_units is the user's word, so it wins over
+                    # the format's documented default for the roles it names
+                    # (MetInspector gives format_units precedence).
+                    _fmt_units = dict(self._met_format_units.get(
+                        str(self.file_format).lower()) or {})
+                    _assumed = self.met_assume_units or {}
+                    for _role in _assumed:
+                        _fmt_units.pop(_role, None)
                     with MetInspector(self.file_paths[0],
                                          variable_map=var_mapping,
                                          time_reference=self.time_offset,
-                                         format_units=_fmt_units) as mi:
+                                         assume_units=_assumed or False,
+                                         format_units=_fmt_units or None) as mi:
                         meta = mi.inspect_met()
                 else:
                     meta = met_inspector.inspect_met()
