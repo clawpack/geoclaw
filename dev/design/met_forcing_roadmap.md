@@ -58,6 +58,12 @@ opened by the S4 work rather than planned:
 
 After those, the **M1 parametric generator** (kernel territory, pinned).
 
+**Progress (2026-11-02):** Gridded met forcing has a correctness bug: `spatial_interp`
+uses a 2Δ stencil, which flattens peaks in every gridded field. It also has an O(N)
+per-cell search cost. Both are tracked in `gridded_met_interp.md`, as PR 1
+(correctness) and PR 2 (performance). This takes priority over the items below
+because it affects every OWI or netCDF run.
+
 ## Context
 
 The met-forcing refactor is merged to `clawpack/master`. The object model is now
@@ -705,6 +711,12 @@ Delivered on branch `met-deprefix-gridded`.
     Tracked as an Obsidian project (currently pinned):
     *Implement parametric TC wind-field generator* — this roadmap remains the
     technical index; the project note tracks resumption.
+  - **Consider alongside M1: an "as-applied" evaluator.**
+    `GriddedMetForcing.evaluate(x, y, t)` would reproduce GeoClaw's own
+    handling of gridded fields (interpolation, crop/ramp, shift, scaling,
+    ambient fill). That gives reproducible "forcing at this gauge" without a
+    run. It is checked against the Fortran aux output and is never the oracle.
+    See the open questions in `met_wind_field_generator.md`.
   - **Sibling: see M3** (analytic/idealized forcing) — both add new parametric
     subtypes via the same registration path and share the Python↔Fortran
     field-equivalence verification harness.

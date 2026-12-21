@@ -34,6 +34,11 @@ lost. Several of these docs *were* lost that way (they lived in a gitignored
 
 ## Contents
 
+Release change lists live next door in `dev/release_notes/`, one file per
+upcoming release (e.g. `v5.15.1.md`), updated in the same PR as each
+user-visible change and copied into the `clawpack/doc` release notes at
+release time.
+
 - `met\_forcing\_refactor.md` — design record for the surge→met object-model + Fortran
   rename refactor (**\*\*complete\*\***; recovered verbatim from git).
 - `met\_forcing\_docs\_plan.md` — documentation/transition-guide/tutorial plan
@@ -48,6 +53,13 @@ lost. Several of these docs *were* lost that way (they lived in a gitignored
   rules, the per-path conformance table (generated from `UNITS_POLICY` in
   `geoclaw/units.py` and enforced by `tests/test_units_policy.py`), and the
   known deliberate looseness.
+- `gridded\_met\_interp.md` — design and verification plan for the gridded met
+  forcing interpolation fix (2Δ-stencil correctness bug, PR 1; O(N) search and
+  full-field time interpolation performance, PR 2).
+- `gridded\_met\_interp\_theory.md` — white paper for that fix: bilinear
+  interpolation theory and error bound, floating-point requirements for exact
+  node reproduction, and pseudocode for the search, weights, kernel,
+  preconditions and legacy switch.
 - `topo\_input\_roadmap.md` — living roadmap for the topo/dtopo input rework:
   merge order for the linear PR stack, superseded branches and what replaced
   them, and the deferred items (antimeridian seam gap, dtopo Fortran parity,

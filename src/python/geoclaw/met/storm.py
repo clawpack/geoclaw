@@ -197,6 +197,7 @@ class Storm(object):
     ramp_width = _gridded_delegate("ramp_width")
     x_shift = _gridded_delegate("x_shift")
     y_shift = _gridded_delegate("y_shift")
+    spatial_interp = _gridded_delegate("spatial_interp")
     met_x_name = _gridded_delegate("met_x_name")
     met_y_name = _gridded_delegate("met_y_name")
     met_time_name = _gridded_delegate("met_time_name")

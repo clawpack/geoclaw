@@ -43,9 +43,11 @@ round-trip to ``atol=1e-2`` Pa for this reason.)
 Coordinates
 -----------
 The SW corner (``SWLon``, ``SWLat``) is the first grid point, so
-``longitude = SWLon + arange(iLong) * DX`` and likewise for latitude.  (Note:
-the Fortran reader uses a one-based ``sw + i*dx`` that omits the SW corner --
-a pre-existing off-by-one there; this reader follows the OWI convention.)
+``longitude = SWLon + arange(iLong) * DX`` and likewise for latitude, as in
+the Fortran reader (``sw_lon + (i - 1) * dx``).
+
+The format can only describe a uniform grid with increasing axes, so
+:func:`write_owi` checks that first (:func:`_check_owi_layout`).
 """
 
 from dataclasses import dataclass
@@ -219,6 +221,61 @@ def _write_blocks(fh, *flats):
             fh.write("\n")
 
 
+#: Largest allowed deviation of an OWI axis spacing from its first spacing,
+#: in degrees.  The header stores DX/DY as ``f6.4``, so the file cannot
+#: represent a non-uniformity finer than half its last digit; single-precision
+#: axes (jitter ~1e-7 relative, ~3e-5 deg near 280 deg) stay below it.
+_OWI_SPACING_TOL = 5e-5
+
+_REGRID_HINT = ("GeoClaw reads gridded met forcing only on a rectilinear "
+                "longitude-latitude grid (1-D axes, all fields on the same "
+                "nodes); regrid the data once before the run.")
+
+
+def _check_owi_layout(data):
+    r"""Raise ``ValueError`` if *data* cannot be written as an OWI WIN/PRE pair.
+
+    The OWI format stores one SW corner and one DX/DY per record, and the
+    fields longitude-fastest, so the data must have 1-D, strictly increasing,
+    uniformly spaced axes with at least 2 points, and fields of shape
+    ``(nt, ny, nx)``.  Transposed fields go undetected only when
+    ``nx == ny``.
+    """
+    time = np.asarray(data.time)
+    if time.ndim != 1 or time.size < 1:
+        raise ValueError(f"OWI time must be a 1-D array with at least one "
+                         f"entry; got shape {time.shape}.")
+    for name in ("longitude", "latitude"):
+        axis = np.asarray(getattr(data, name), dtype=float)
+        if axis.ndim != 1:
+            raise ValueError(
+                f"OWI {name} must be 1-D; got shape {axis.shape}.  2-D "
+                f"(curvilinear) coordinates are not supported.  {_REGRID_HINT}")
+        if axis.size < 2:
+            raise ValueError(f"OWI {name} needs at least 2 points; got "
+                             f"{axis.size}.")
+        step = np.diff(axis)
+        if not np.all(step > 0):
+            raise ValueError(
+                f"OWI {name} must be strictly increasing (the format stores "
+                f"the SW corner and a positive spacing).  Reverse the axis "
+                f"and the matching field dimension first.")
+        drift = float(np.max(np.abs(step - step[0])))
+        if drift > _OWI_SPACING_TOL:
+            raise ValueError(
+                f"OWI {name} must be uniformly spaced (the format stores one "
+                f"spacing); spacings differ from the first by up to "
+                f"{drift:.3g} deg.  Write non-uniform data as netCDF, which "
+                f"supports it, or resample to a uniform grid.")
+    expected = (time.size, len(data.latitude), len(data.longitude))
+    for name in ("wind_u", "wind_v", "pressure"):
+        shape = np.shape(getattr(data, name))
+        if shape != expected:
+            raise ValueError(
+                f"OWI {name} has shape {shape}; expected (nt, ny, nx) = "
+                f"{expected} from time, latitude and longitude.")
+
+
 def write_owi(data, pressure_path, wind_path):
     r"""Write an :class:`OWIData` object to an OWI WIN/PRE pair.
 
@@ -226,11 +283,15 @@ def write_owi(data, pressure_path, wind_path):
     converted from Pa back to millibar, wind is written in m/s, and values are
     ordered longitude-fastest.
 
+    Raises ``ValueError``, before any file is opened, if the data are not on a
+    grid the format can represent (see :func:`_check_owi_layout`).
+
     :Input:
      - *data* (:class:`OWIData`) fields to write (Pa / m/s, ``(nt, ny, nx)``).
      - *pressure_path* (path-like) output ``.PRE`` file.
      - *wind_path* (path-like) output ``.WIN`` file.
     """
+    _check_owi_layout(data)
     ny, nx = data.shape
     dx = float(data.longitude[1] - data.longitude[0]) if nx > 1 else 0.0
     dy = float(data.latitude[1] - data.latitude[0]) if ny > 1 else 0.0

@@ -8,6 +8,7 @@
 1.0                  # Storm time scale (>1 slower, <1 faster)
 1.25                 # Met x_shift (domain = file + shift)
 -0.5                 # Met y_shift (domain = file + shift)
+1                    # Spatial interp (1 bilinear, 0 legacy)
 # Format Data Information
 
 # File paths
