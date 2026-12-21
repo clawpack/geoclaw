@@ -276,7 +276,7 @@ Tests go in first and pass on PR 1, which is the reference.
   named when it is 360, `stop 1` on failure. All four `set_storm` tests
   pass; 22 of 24 in `test_met_forcing_aux.py` pass, the remaining two
   being the bilinear goldens awaiting regeneration.
-- [ ] Unsupported-layout visibility (theory doc §1.6).
+- [x] Unsupported-layout visibility (theory doc §1.6).
   - [x] Python checks at write time (2026-12-20, branch `met-layout-checks`
     on top of `met-interp-bilinear`): netCDF in `MetInspector`
     (curvilinear, unstructured/reduced, rotated pole, staggered message, A4
@@ -286,7 +286,7 @@ Tests go in first and pass on PR 1, which is the reference.
     before the change. `test_set_storm_rejects_descending_longitude` now
     checks the Python rejection and, with it switched off, the Fortran
     backstop.
-  - [ ] User-docs table (`met_forcing_docs_plan.md` item B, `clawpack/doc`).
+  - [x] User-docs table (`met_forcing_docs_plan.md` item B, `clawpack/doc`).
 - [x] Legacy switch plumbing (2026-12-17): `GriddedMetForcing.spatial_interp`
   (`'bilinear'` | `'legacy'`, `FutureWarning` on write), `Storm` delegate,
   descriptor line after `y_shift`, `interp_code` read and checked in
