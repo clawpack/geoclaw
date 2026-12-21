@@ -12,8 +12,14 @@
 ! ==============================================================================
 module gridded_met_forcing_module
 
+    use, intrinsic :: iso_fortran_env, only: real64
+    
     implicit none
+
     save
+
+    ! Precision definition
+    integer, parameter :: wp = real64      ! working precision
 
     logical, private :: module_setup = .false.
     logical, private :: DEBUG = .false.
@@ -43,6 +49,7 @@ module gridded_met_forcing_module
 
     end type gridded_met_forcing_type
 
+    ! *** LEGACY ***
     integer, private :: last_storm_index
 
     ! Run-time storm modification settings
@@ -64,9 +71,14 @@ module gridded_met_forcing_module
     ! domain.  Zero = no shift.
     real(kind=8) :: x_shift, y_shift
 
+    ! Spatial interpolation scheme, read from the line after y_shift:
+    !   1 = bilinear on the bracketing data cell (default)
+    !   0 = legacy 2-dx stencil (deprecated; removed in v5.16)
+    integer :: interp_code
+
     ! Time tracking tolerance allowance - allows for the beginning of the storm
     ! track to be close to but not equal the start time of the simulation
-    real(kind=8), parameter :: TRACKING_TOLERANCE = 1d-10
+    real(kind=wp), parameter :: TRACKING_TOLERANCE = 1e-10_wp
 
 contains
 
@@ -163,6 +175,21 @@ contains
             write(log_unit, "('x_shift = ',d16.8)") x_shift
             write(log_unit, "('y_shift = ',d16.8)") y_shift
 
+            ! Spatial interpolation scheme (1 bilinear, 0 legacy).
+            read(data_unit, *) interp_code
+            select case(interp_code)
+                case(1)
+                    write(log_unit, *) "spatial_interp = bilinear"
+                case(0)
+                    write(log_unit, *) "spatial_interp = legacy (deprecated)"
+                    print *, "WARNING: spatial_interp = 'legacy' is deprecated", &
+                             " and will be removed in v5.16."
+                case default
+                    print *, "ERROR: unknown spatial_interp code ", interp_code
+                    print *, "  expected 1 (bilinear) or 0 (legacy)."
+                    stop 1
+            end select
+
             if (DEBUG) then
                 print "('time_offset = ',a)", storm%time_offset
                 print "('Format = ',i2)", file_format
@@ -170,6 +197,7 @@ contains
             end if
 
             ! Format specific
+            lon_wrap = 180
             select case(file_format)
                 case(1) ! ASCII/OWI
                     read(data_unit, *)
@@ -498,13 +526,13 @@ contains
 #endif
             end select
 
-            ! Normalize the latitude axis to ascending order for all read
-            ! paths.  Some met files (e.g. NetCDF with y_increasing = .false.)
-            ! store latitude N-to-S; the extent tests in set_data_fields and
-            ! the bilinear interpolation in spatial_interp assume monotonically
-            ! increasing latitude.  Reverse the coordinate and the lat
-            ! dimension of the field arrays once here so every downstream
+            ! Normalize the latitude axis to ascending order for all read paths.
+            ! Some met files (e.g. NetCDF with y_increasing = .false.) store
+            ! latitude N-to-S; the extent tests in set_data_fields and assume
+            ! monotonically increasing latitude.  Reverse the coordinate and the
+            ! lat dimension of the field arrays once here so every downstream
             ! consumer sees an ascending axis.  No-op when already ascending.
+            ! This is done for bracket.
             if (my > 1) then
                 if (storm%latitude(1) > storm%latitude(my)) then
                     storm%latitude = storm%latitude(my:1:-1)
@@ -513,6 +541,10 @@ contains
                     storm%wind_v   = storm%wind_v(:, my:1:-1, :)
                 end if
             end if
+
+            ! Preconditions of set_data_fields_bilinear(theory doc A4), checked
+            ! on the axes it will see: after wrap, shift, crop and the lat flip.
+            call check_axes(storm%longitude, storm%latitude, lon_wrap)
 
             ! Stretch (>1) or compress (<1) the time axis relative to the
             ! first time step (anchor), for both ASCII/OWI and NetCDF paths.
@@ -531,6 +563,7 @@ contains
                 stop
             end if
 
+            ! *** LEGACY *** will be removed in v5.16
             last_storm_index = 2
             last_storm_index = storm_index(t0, storm)
             if (last_storm_index == -1) then
@@ -598,6 +631,60 @@ contains
         end if
 
     end subroutine crop_indices
+
+
+    ! === check_axes ===========================================================
+    ! Stop with a non-zero exit status unless both axes have at least two
+    ! points and are strictly increasing (theory doc A1, A2, Algorithm A4).
+    ! The comparison is written as .not. (a(k+1) > a(k)) so that a NaN
+    ! coordinate also fails.  Exits with stop 1, not a bare stop, so a test
+    ! harness or batch script sees the failure.
+    subroutine check_axes(lon, lat, lon_wrap)
+
+        implicit none
+
+        real(kind=wp), intent(in) :: lon(:), lat(:)
+        integer, intent(in) :: lon_wrap
+
+        integer :: k
+
+        if (size(lon) < 2 .or. size(lat) < 2) then
+            print *, "ERROR: gridded met forcing needs at least 2 points on", &
+                     " each axis after cropping."
+            print *, "  Nx = ", size(lon), ", Ny = ", size(lat)
+            print *, "  Widen crop_extent to span at least one data spacing", &
+                     " in each direction."
+            stop 1
+        end if
+
+        do k = 1, size(lon) - 1
+            if (.not. (lon(k + 1) > lon(k))) then
+                print *, "ERROR: gridded met forcing longitude must be", &
+                         " strictly increasing after wrap/shift/crop."
+                print *, "  lon(k) = ", lon(k), ", lon(k+1) = ", lon(k + 1), &
+                         " at k = ", k
+                if (lon_wrap == 360) then
+                    print *, "  lon_wrap = 360 maps longitudes above 180 to", &
+                             " negative values in place; a global 0..360", &
+                             " file, or a crop_extent across the 0/360 seam,", &
+                             " is not monotone after that mapping. Regrid", &
+                             " to -180..180 in preprocessing."
+                end if
+                stop 1
+            end if
+        end do
+
+        do k = 1, size(lat) - 1
+            if (.not. (lat(k + 1) > lat(k))) then
+                print *, "ERROR: gridded met forcing latitude must be", &
+                         " strictly increasing after shift/crop/flip."
+                print *, "  lat(k) = ", lat(k), ", lat(k+1) = ", lat(k + 1), &
+                         " at k = ", k
+                stop 1
+            end if
+        end do
+
+    end subroutine check_axes
 
 
     ! === read_OWI_ASCII_header ================================================
@@ -720,8 +807,203 @@ contains
     !  Management functions
     ! ==========================================================================
 
-    ! === storm_index(t,storm) =================================================
+    ! === storm_location(t,storm) ==============================================
+    ! Interpolate location of hurricane in the current time interval
+    function storm_location(t,storm) result(location)
+        ! used in other potential data storm types, requires eye location
+        implicit none
+
+        ! Input
+        real(kind=8), intent(in) :: t
+        type(gridded_met_forcing_type), intent(in) :: storm
+
+        ! Output
+        real(kind=8) :: location(2)
+
+        stop "Storm location for data storms is not supported."
+
+    end function storm_location
+
+
+    ! === storm_direction ======================================================
+    ! Angle off of due north that the storm is traveling
+    real(kind=8) function storm_direction(t, storm) result(theta)
+        ! Used for other types of data storm types, requires eye location
+        implicit none
+
+        ! Input
+        real(kind=8), intent(in) :: t
+        type(gridded_met_forcing_type), intent(in) :: storm
+
+        stop "Storm direction for data storms is not supported."
+
+    end function storm_direction
+
+    ! === set_ascii_fields =====================================================
+    ! Stub that points to the generic set_data_fields
+    subroutine set_ascii_fields(maux, mbc, mx, my, xlower, ylower,    &
+                                dx, dy, t, aux, wind_index,           &
+                                pressure_index, storm)
+        implicit none
+        integer, intent(in) :: maux, mbc, mx, my
+        real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
+        type(gridded_met_forcing_type), intent(in) :: storm
+        integer, intent(in) :: wind_index, pressure_index
+        real(kind=8), intent(inout) :: aux(maux, 1-mbc:mx+mbc, 1-mbc:my+mbc)
+
+        call set_data_fields(maux, mbc, mx, my, xlower, ylower, dx, dy, t,     &
+                             aux, wind_index, pressure_index, storm)
+
+    end subroutine set_ascii_fields
+
+
+    ! === set_netcdf_fields ====================================================
+    ! Stub that points to the generic set_data_fields
+    subroutine set_netcdf_fields(maux, mbc, mx, my, xlower, ylower,    &
+                                 dx, dy, t, aux, wind_index,           &
+                                 pressure_index, storm)
+        implicit none
+        integer, intent(in) :: maux, mbc, mx, my
+        real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
+        type(gridded_met_forcing_type), intent(in) :: storm
+        integer, intent(in) :: wind_index, pressure_index
+        real(kind=8), intent(inout) :: aux(maux, 1-mbc:mx+mbc, 1-mbc:my+mbc)
+
+        call set_data_fields(maux, mbc, mx, my, xlower, ylower, dx, dy, t,     &
+                             aux, wind_index, pressure_index, storm)
+
+    end subroutine set_netcdf_fields
+
+    ! === set_data_fields ======================================================
+    ! Fills out data for current time step and current patch
+    subroutine set_data_fields(maux, mbc, mx, my, xlower, ylower,    &
+                               dx, dy, t, aux, wind_index,           &
+                               pressure_index, storm)
+
+        implicit none
+
+        integer, intent(in) :: maux, mbc, mx, my
+        real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
+
+        ! Storm description
+        type(gridded_met_forcing_type), intent(in) :: storm
+
+        ! Array storing wind and pressure field
+        integer, intent(in) :: wind_index, pressure_index
+        real(kind=8), intent(inout) :: aux(maux, 1-mbc:mx+mbc, 1-mbc:my+mbc)
+
+        if (interp_code == 0) then
+            ! *** LEGACY *** will be removed in v5.16
+            call set_data_fields_legacy(maux, mbc, mx, my, xlower, ylower,     &
+                                        dx, dy, t, aux, wind_index,            &
+                                        pressure_index, storm)
+        else if (interp_code == 1) then
+            call set_data_fields_bilinear(maux, mbc, mx, my, xlower, ylower,   &
+                                          dx, dy, t, aux, wind_index,          &
+                                          pressure_index, storm)
+        end if
+
+    end subroutine set_data_fields
+
+
+    ! === Legacy Data Field Interpolation ======================================
+    ! *** LEGACY *** Will be removed in v 5.16 in favor of bilinear interp
+    subroutine set_data_fields_legacy(maux, mbc, mx, my, xlower, ylower,    &
+                                      dx, dy, t, aux, wind_index,           &
+                                      pressure_index, storm)
+
+        use geoclaw_module, only: Pa => ambient_pressure, pi
+        use utility_module, only: point_in_rectangle, rects_intersect
+
+        implicit none
+        ! subroutine i/o
+        integer, intent(in) :: maux, mbc, mx, my
+        real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
+
+        ! Storm description
+        type(gridded_met_forcing_type), intent(in) :: storm
+
+        ! Array storing wind and pressure field
+        integer, intent(in) :: wind_index, pressure_index
+        real(kind=8), intent(inout) :: aux(maux, 1-mbc:mx+mbc, 1-mbc:my+mbc)
+
+        ! Local storage
+        real(kind=8) :: u_value, v_value, p_value
+        integer :: i, j
+        real(kind=8) :: x, y
+
+        ! Temporally interpolated fields
+        real(kind=8) :: wind_u(size(storm%longitude),size(storm%latitude))
+        real(kind=8) :: wind_v(size(storm%longitude), size(storm%latitude))
+        real(kind=8) :: pressure(size(storm%longitude),size(storm%latitude))
+
+        ! Edge ramp support.  The forcing extent is the (possibly cropped)
+        ! data extent ext = [lon_min, lat_min, lon_max, lat_max]; forcing is
+        ! applied inside ext and tapered to ambient over the innermost
+        ! ramp_eff degrees of that boundary.  ramp_eff is ramp_width only
+        ! when a crop is active — without a crop there is no artificial edge
+        ! to ramp, so the full file is applied with a hard cutoff at its edge.
+        real(kind=8) :: d, ramp, ramp_eff, xhi, yhi, ext(4)
+
+        ext = [storm%longitude(1), storm%latitude(1),                          &
+        storm%longitude(size(storm%longitude)),                         &
+        storm%latitude(size(storm%latitude))]
+        ramp_eff = merge(ramp_width, 0.0d0, has_crop)
+
+        ! Skip the patch entirely if it does not overlap the data extent.
+        xhi = xlower + (mx + mbc - 0.5d0) * dx
+        yhi = ylower + (my + mbc - 0.5d0) * dy
+        if (rects_intersect([xlower, ylower, xhi, yhi], ext)) then
+
+            ! Get the wind and pressure arrays for the current timestep
+            call interp_time(storm, t, wind_u, wind_v, pressure)
+
+            ! Loop over every point in the patch and fill in the data
+            do j=1-mbc, my+mbc
+                y = ylower + (j-0.5d0) * dy
+                do i=1-mbc, mx+mbc
+                    x = xlower + (i-0.5d0) * dx
+
+                    ! Inside the data extent: interpolate and taper near edges.
+                    if (point_in_rectangle([x, y], ext)) then
+
+                        aux(wind_index, i, j) = spatial_interp(storm, x, y, wind_u)
+                        aux(wind_index + 1, i, j) = spatial_interp(storm, x, y, wind_v)
+                        aux(pressure_index, i, j) = spatial_interp(storm, x, y, pressure)
+
+                        ! d = distance to the nearest edge of ext (>= 0 inside).
+                        ! Raised-cosine taper: 0 at the edge, 1 at ramp_eff in.
+                        d = min(x - ext(1), ext(3) - x,                        &
+                                y - ext(2), ext(4) - y)
+                        if (ramp_eff <= 0.0d0 .or. d >= ramp_eff) then
+                            ramp = 1.d0
+                        else
+                            ramp = 0.5d0 * (1.d0 - cos(pi * d / ramp_eff))
+                        end if
+                        aux(pressure_index,i,j) =                              &
+                                    Pa + (aux(pressure_index,i,j) - Pa)        &
+                                                    * ramp * pressure_scaling
+                        aux(wind_index:wind_index+1,i,j) =                     &
+                                    aux(wind_index:wind_index+1,i,j)           &
+                                                        * ramp * wind_scaling
+
+                    else
+                        aux(wind_index:wind_index + 1, i, j) = 0.d0
+                        aux(pressure_index, i, j) = Pa
+                    end if
+                end do
+            end do
+        else
+            aux(wind_index:wind_index+1, :, :) = 0.d0
+            aux(pressure_index, :, :) = Pa
+        end if
+
+    end subroutine set_data_fields_legacy
+
+    ! storm_index(t,storm)
     ! Finds the index of the next storm data point
+    !
+    ! *** LEGACY *** Will be removed in v 5.16 in favor of bilinear interp
     integer function storm_index(t, storm) result(index)
 
         implicit none
@@ -776,171 +1058,10 @@ contains
 
     end function storm_index
 
-
-    ! === storm_location(t,storm) ==============================================
-    ! Interpolate location of hurricane in the current time interval
-    function storm_location(t,storm) result(location)
-        ! used in other potential data storm types, requires eye location
-        implicit none
-
-        ! Input
-        real(kind=8), intent(in) :: t
-        type(gridded_met_forcing_type), intent(inout) :: storm
-
-        ! Output
-        real(kind=8) :: location(2)
-
-        stop "Storm location for data storms is not supported."
-
-    end function storm_location
-
-
-    ! === storm_direction ======================================================
-    ! Angle off of due north that the storm is traveling
-    real(kind=8) function storm_direction(t, storm) result(theta)
-        ! Used for other types of data storm types, requires eye location
-        implicit none
-
-        ! Input
-        real(kind=8), intent(in) :: t
-        type(gridded_met_forcing_type), intent(in) :: storm
-
-        stop "Storm direction for data storms is not supported."
-
-    end function storm_direction
-
-
-    ! === set_data_fields ======================================================
-    ! Fills out data for current time step and current patch
-    subroutine set_data_fields(maux, mbc, mx, my, xlower, ylower,    &
-                               dx, dy, t, aux, wind_index,           &
-                               pressure_index, storm)
-
-        use geoclaw_module, only: Pa => ambient_pressure, pi
-        use utility_module, only: point_in_rectangle, rects_intersect
-
-        implicit none
-        ! subroutine i/o
-        integer, intent(in) :: maux, mbc, mx, my
-        real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
-
-        ! Storm descrption
-        type(gridded_met_forcing_type), intent(inout) :: storm
-
-        ! Array storing wind and pressure field
-        integer, intent(in) :: wind_index, pressure_index
-        real(kind=8), intent(inout) :: aux(maux, 1-mbc:mx+mbc, 1-mbc:my+mbc)
-
-        ! Local storage
-        real(kind=8) :: u_value, v_value, p_value
-        integer :: i, j
-        real(kind=8) :: x, y
-
-        ! Temporally interpolated fields
-        real(kind=8) :: wind_u(size(storm%longitude),size(storm%latitude))
-        real(kind=8) :: wind_v(size(storm%longitude), size(storm%latitude))
-        real(kind=8) :: pressure(size(storm%longitude),size(storm%latitude))
-
-        ! Edge ramp support.  The forcing extent is the (possibly cropped)
-        ! data extent ext = [lon_min, lat_min, lon_max, lat_max]; forcing is
-        ! applied inside ext and tapered to ambient over the innermost
-        ! ramp_eff degrees of that boundary.  ramp_eff is ramp_width only
-        ! when a crop is active — without a crop there is no artificial edge
-        ! to ramp, so the full file is applied with a hard cutoff at its edge.
-        real(kind=8) :: d, ramp, ramp_eff, xhi, yhi, ext(4)
-
-        ext = [storm%longitude(1), storm%latitude(1),                          &
-               storm%longitude(size(storm%longitude)),                         &
-               storm%latitude(size(storm%latitude))]
-        ramp_eff = merge(ramp_width, 0.0d0, has_crop)
-
-        ! Skip the patch entirely if it does not overlap the data extent.
-        xhi = xlower + (mx + mbc - 0.5d0) * dx
-        yhi = ylower + (my + mbc - 0.5d0) * dy
-        if (rects_intersect([xlower, ylower, xhi, yhi], ext)) then
-
-            ! Get the wind and pressure arrays for the current timestep
-            call interp_time(storm, t, wind_u, wind_v, pressure)
-
-            ! Loop over every point in the patch and fill in the data
-            do j=1-mbc, my+mbc
-                y = ylower + (j-0.5d0) * dy
-                do i=1-mbc, mx+mbc
-                    x = xlower + (i-0.5d0) * dx
-
-                    ! Inside the data extent: interpolate and taper near edges.
-                    if (point_in_rectangle([x, y], ext)) then
-
-                        aux(wind_index, i, j) = spatial_interp(storm, x, y, wind_u)
-                        aux(wind_index + 1, i, j) = spatial_interp(storm, x, y, wind_v)
-                        aux(pressure_index, i, j) = spatial_interp(storm, x, y, pressure)
-
-                        ! d = distance to the nearest edge of ext (>= 0 inside).
-                        ! Raised-cosine taper: 0 at the edge, 1 at ramp_eff in.
-                        d = min(x - ext(1), ext(3) - x,                        &
-                                y - ext(2), ext(4) - y)
-                        if (ramp_eff <= 0.0d0 .or. d >= ramp_eff) then
-                            ramp = 1.d0
-                        else
-                            ramp = 0.5d0 * (1.d0 - cos(pi * d / ramp_eff))
-                        end if
-                        aux(pressure_index,i,j) =                              &
-                                    Pa + (aux(pressure_index,i,j) - Pa)        &
-                                                       * ramp * pressure_scaling
-                        aux(wind_index:wind_index+1,i,j) =                     &
-                                    aux(wind_index:wind_index+1,i,j)           &
-                                                           * ramp * wind_scaling
-
-                    else
-                        aux(wind_index:wind_index + 1, i, j) = 0.d0
-                        aux(pressure_index, i, j) = Pa
-                    end if
-                end do
-            end do
-        else
-            aux(wind_index:wind_index+1, :, :) = 0.d0
-            aux(pressure_index, :, :) = Pa
-        end if
-    end subroutine set_data_fields
-
-    ! === set_ascii_fields =====================================================
-    ! Stub that points to the generic set_data_fields
-    subroutine set_ascii_fields(maux, mbc, mx, my, xlower, ylower,    &
-                                dx, dy, t, aux, wind_index,           &
-                                pressure_index, storm)
-        implicit none
-        integer, intent(in) :: maux, mbc, mx, my
-        real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
-        type(gridded_met_forcing_type), intent(inout) :: storm
-        integer, intent(in) :: wind_index, pressure_index
-        real(kind=8), intent(inout) :: aux(maux, 1-mbc:mx+mbc, 1-mbc:my+mbc)
-
-        call set_data_fields(maux, mbc, mx, my, xlower, ylower, dx, dy, t,     &
-                             aux, wind_index, pressure_index, storm)
-
-    end subroutine set_ascii_fields
-
-
-    ! === set_netcdf_fields =====================================================
-    ! Stub that points to the generic set_data_fields
-    subroutine set_netcdf_fields(maux, mbc, mx, my, xlower, ylower,    &
-                                 dx, dy, t, aux, wind_index,           &
-                                 pressure_index, storm)
-        implicit none
-        integer, intent(in) :: maux, mbc, mx, my
-        real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
-        type(gridded_met_forcing_type), intent(inout) :: storm
-        integer, intent(in) :: wind_index, pressure_index
-        real(kind=8), intent(inout) :: aux(maux, 1-mbc:mx+mbc, 1-mbc:my+mbc)
-
-        call set_data_fields(maux, mbc, mx, my, xlower, ylower, dx, dy, t,     &
-                             aux, wind_index, pressure_index, storm)
-
-    end subroutine set_netcdf_fields
-
-
-    ! === interp_time ==========================================================
-    ! Interpolate storm arrays to get current time
+    ! interp_time(storm, t, wind_u, wind_v, pressure)
+    !   Interpolate storm arrays to get current time
+    ! 
+    ! *** LEGACY *** Will be removed in v 5.16 in favor of bilinear interp
     subroutine interp_time(storm, t, wind_u, wind_v, pressure)
 
         implicit none
@@ -996,22 +1117,22 @@ contains
 
     end subroutine interp_time
 
-
-    ! === spatial_intrp ========================================================
-    ! Spatially interpolate interp_array onto (x,y) point
-    pure real(kind=8) function spatial_interp(storm, x, y, interp_array) result(value)
+    ! pure function spatial_interp(gridded_met_forcing_type storm, real x, real y, real interp_array(:, :)) -> value(:, :)
+    !   Spatially interpolate interp_array onto (x,y) point
+    ! *** LEGACY *** Will be removed in v 5.16 in favor of bilinear interp
+    pure real(kind=wp) function spatial_interp(storm, x, y, interp_array) result(value)
 
         implicit none
 
-        ! Subroutine I/O
+        ! Input
         type(gridded_met_forcing_type), intent(in) :: storm
-        real(kind=8), intent(in) :: x, y, interp_array(size(storm%longitude),  &
+        real(kind=wp), intent(in) :: x, y, interp_array(size(storm%longitude),  &
                                                        size(storm%latitude))
 
-        ! Local storage
-        real(kind=8) :: q11, q12, q21, q22
-        real(kind=8) :: llon, llat, ulon, ulat
-        real(kind=8) :: storm_dx, storm_dy ! initial wind field dx and dy
+        ! *** LEGACY *** will be removed in v5.16
+        real(kind=wp) :: q11, q12, q21, q22
+        real(kind=wp) :: llon, llat, ulon, ulat
+        real(kind=wp) :: storm_dx, storm_dy ! initial wind field dx and dy
         integer :: xidx_low, xidx_high, yidx_low, yidx_high
 
         ! Get the data resolution
@@ -1055,17 +1176,18 @@ contains
 
             ! Calculate the value at the center of the box using bilinear interpolation
             value = (q11 * (ulon - x) * (ulat - y) + &
-                     q21 * (x - llon) * (ulat - y) + &
-                     q12 * (ulon - x) * (y - llat) + &
-                     q22 * (x - llon) * (y - llat)) / ((ulon - llon) * (ulat - llat) + 0.00)
+                    q21 * (x - llon) * (ulat - y) + &
+                    q12 * (ulon - x) * (y - llat) + &
+                    q22 * (x - llon) * (y - llat)) / ((ulon - llon) * (ulat - llat) + 0.0_wp)
 
         end if
-
     end function spatial_interp
 
-    ! === find_nearest =========================================================
+    ! find_nearest(storm, x, y, lon, lat, xidx, yidx)
     ! Finds nearest value to x and y for interpolation points. Finds the nearest
     ! actual point to the patch values using minimum distance
+    !
+    ! *** LEGACY *** Will be removed in v 5.16 in favor of bilinear interp
     pure subroutine find_nearest(storm, x, y, lon, lat,  xidx, yidx)
         implicit none
         ! Subroutine I/O
@@ -1079,5 +1201,218 @@ contains
         lon = storm%longitude(xidx)
         lat = storm%latitude(yidx)
     end subroutine find_nearest
+
+    ! === Bilinear Data Field Interpolation ====================================
+    ! subroutine set_data_fields_bilinear(...) 
+    !   Compute interpolation of fields for given time on the patch.  This 
+    !   variant uses bilinear interpolation and is designed to be thread safe
+    !   and significantly faster with cost proportional to the patch, 
+    !   independent of the data grid size
+    subroutine set_data_fields_bilinear(maux, mbc, mx, my, xlower, ylower,     &
+                                        dx, dy, t, aux, wind_index,            &
+                                        pressure_index, storm)
+
+        use geoclaw_module, only: Pa => ambient_pressure, pi
+        use utility_module, only: point_in_rectangle, rects_intersect
+
+        implicit none
+        ! subroutine i/o
+        integer, intent(in) :: maux, mbc, mx, my
+        real(kind=8), intent(in) :: xlower, ylower, dx, dy, t
+
+        ! Storm description
+        type(gridded_met_forcing_type), intent(in) :: storm
+
+        ! Array storing wind and pressure field
+        integer, intent(in) :: wind_index, pressure_index
+        real(kind=8), intent(inout) :: aux(maux, 1-mbc:mx+mbc, 1-mbc:my+mbc)
+        
+        ! Local
+        integer :: i, j, n, i0, i1, j0, j1, k, M, Nx, Ny
+        integer :: ix(1-mbc:mx+mbc), jy(1-mbc:my+mbc) 
+        integer :: field_indices(3)
+        logical :: hold
+        real(kind=wp) :: xlo, ylo, xhi, yhi, ext(4)
+        real(kind=wp) :: r0, r1, wt, d, ramp_eff, ramp
+        real(kind=wp), dimension(1-mbc:mx+mbc) :: xc, wx
+        real(kind=wp), dimension(1-mbc:my+mbc) :: yc, wy
+        real(kind=wp), allocatable :: B(:, :, :)
+
+        ! Skip the patch entirely if it does not overlap the data extent.
+        xlo = xlower - (mbc - 0.5d0) * dx
+        ylo = ylower - (mbc - 0.5d0) * dy
+        xhi = xlower + (mx + mbc - 0.5d0) * dx
+        yhi = ylower + (my + mbc - 0.5d0) * dy
+        ext = [storm%longitude(1), storm%latitude(1),                          &
+               storm%longitude(size(storm%longitude)),                         &
+               storm%latitude(size(storm%latitude))]
+        ramp_eff = merge(ramp_width, 0.0d0, has_crop)
+        if (.not.rects_intersect([xlo, ylo, xhi, yhi], ext)) then
+            aux(wind_index:wind_index+1, :, :) = 0.0_wp
+            aux(pressure_index, :, :) = Pa
+            return
+        end if
+
+        M = size(storm%time)
+        Nx = size(storm%longitude)
+        Ny = size(storm%latitude)
+
+        ! Build indexing and tables
+        do i=1-mbc, mx+mbc
+            xc(i) = xlower + (i - 0.5_wp) * dx
+            ix(i) = bracket(storm%longitude, Nx, xc(i))
+            wx(i) = weight(storm%longitude, ix(i), xc(i))
+        end do
+        do j=1-mbc, my+mbc
+            yc(j) = ylower + (j - 0.5_wp) * dy
+            jy(j) = bracket(storm%latitude, Ny, yc(j))
+            wy(j) = weight(storm%latitude, jy(j), yc(j))
+        end do
+        i0 = minval(ix)
+        i1 = maxval(ix) + 1
+        j0 = minval(jy)
+        j1 = maxval(jy) + 1
+        allocate(B(3, i0:i1, j0:j1))
+
+        ! Time interpolation       
+        ! Put here as it cannot be in time_interval as a pure subroutine 
+        if (t < real(storm%time(1), kind=wp) - TRACKING_TOLERANCE) then
+            print *, "ERROR: forcing requested at t =", t,                     &
+                        " before first data time", storm%time(1)
+            stop 1
+        end if
+        call time_interval(storm%time, M, t, k, wt, hold)
+        if (hold) then
+            B(1, :, :) = storm%wind_u(i0:i1, j0:j1, M)
+            B(2, :, :) = storm%wind_v(i0:i1, j0:j1, M)
+            B(3, :, :) = storm%pressure(i0:i1, j0:j1, M)
+        else
+            B(1, :, :) = (storm%wind_u(i0:i1, j0:j1, k+1)                      &
+                            - storm%wind_u(i0:i1, j0:j1, k)) * wt              &
+                                + storm%wind_u(i0:i1, j0:j1, k)
+            B(2, :, :) = (storm%wind_v(i0:i1, j0:j1, k+1)                      &
+                            - storm%wind_v(i0:i1, j0:j1, k)) * wt              &
+                                + storm%wind_v(i0:i1, j0:j1, k)
+            B(3, :, :) = (storm%pressure(i0:i1, j0:j1, k+1)                    &
+                            - storm%pressure(i0:i1, j0:j1, k)) * wt            &
+                                + storm%pressure(i0:i1, j0:j1, k)
+        end if
+        
+        ! Spatial Interpolation
+        field_indices = [wind_index, wind_index + 1, pressure_index]
+        do j=1-mbc, my+mbc
+            do i=1-mbc, mx+mbc
+                if (point_in_rectangle([xc(i), yc(j)], ext)) then
+                    do n=1, 3
+                        r0 = (1.0_wp - wx(i)) * B(n, ix(i), jy(j))             &
+                            +          wx(i)  * B(n, ix(i) + 1, jy(j))
+                        r1 = (1.0_wp - wx(i)) * B(n, ix(i), jy(j) + 1)         &
+                            +          wx(i)  * B(n, ix(i) + 1, jy(j) + 1)
+                        aux(field_indices(n), i, j) = (1.0_wp - wy(j)) * r0    &
+                                                        + wy(j) * r1
+                    end do
+
+                    ! Tapering and scaling
+                    d = min(xc(i) - ext(1), ext(3) - xc(i),                    &
+                            yc(j) - ext(2), ext(4) - yc(j))
+                    if (ramp_eff <= 0.0_wp .or. d >= ramp_eff) then
+                        ramp = 1.0_wp
+                    else
+                        ramp = 0.5_wp * (1.0_wp - cos(pi * d / ramp_eff))
+                    end if
+                    aux(pressure_index,i,j) =                                  &
+                                Pa + (aux(pressure_index,i,j) - Pa)            &
+                                                * ramp * pressure_scaling
+                    aux(wind_index:wind_index+1,i,j) =                         &
+                                aux(wind_index:wind_index+1,i,j)               &
+                                                * ramp * wind_scaling
+                
+                else
+                    aux(wind_index:wind_index+1, i, j) = 0.0_wp
+                    aux(pressure_index, i, j) = Pa
+                end if
+            end do
+        end do
+
+    end subroutine set_data_fields_bilinear
+
+    ! time_interval(tau, M, t, k, wt, hold)
+    !   in: int tau(:) -- storm%time, int in seconds, strictly increasing M>=2,
+    !                     we are also checking for t < tau(1) outside of here
+    !       real(wp) t
+    !   out: int k, real(wp) wt, logical hold, always defined
+    pure subroutine time_interval(tau, M, t, k, wt, hold)
+
+        implicit none
+
+        ! Input
+        real(kind=wp), intent(in) :: t
+        integer, intent(in) :: tau(:), M
+
+        ! Output
+        integer, intent(out) :: k
+        real(kind=wp), intent(out) :: wt
+        logical, intent(out) :: hold
+
+        ! Hold the last field
+        if (t >= real(tau(M), kind=wp)) then
+            k = M
+            wt = 0.0_wp
+            hold = .true.
+        else
+            ! We are in the valid data interval
+            k = bracket(real(tau, kind=wp), M, t)
+            wt = (t - real(tau(k), kind=wp)) /                                 &
+                    (real(tau(k+1), kind=wp) - real(tau(k), kind=wp))
+            hold = .false.
+        end if
+
+    end subroutine time_interval
+
+    ! pure function bracket(real a(:), int N, real x) -> int i
+    !   Find index for enclosing interval 
+    !   Pre:  For N >= 2, a strictly increasing (A1, A2); x finite (A3)
+    !   Post: 1 <= i <= N - 1 and
+    !           a(i) <= x < a(i+1)    if a(1) <= x < a(N)
+    !           i = 1                 if x < a(1)
+    !           i = N - 1             if x >= a(N)
+    pure integer function bracket(a, N, x) result(i)
+
+        implicit none
+
+        ! Input
+        real(kind=wp), intent(in) :: a(:), x
+        integer, intent(in) :: N
+        ! Local
+        integer :: lo, hi, mid
+
+        lo = 1
+        hi = N
+        do while (hi - lo > 1)
+            mid = lo + (hi - lo) / 2
+            if (a(mid) <= x) then
+                lo = mid
+            else
+                hi = mid
+            end if
+        end do
+        i = lo
+
+    end function bracket
+
+    ! pure function weight(real a(:), int i, real x) -> real W
+    !   Compute the weight from coordinates a inside of interval i at point x
+    pure real(kind=wp) function weight(a, i, x) result(w)
+
+        implicit none
+
+        ! Input
+        real(kind=wp), intent(in) :: a(:), x
+        integer, intent(in) :: i
+
+        w = (x - a(i)) / (a(i+1) - a(i))
+        w = min(1.0_wp, max(0.0_wp, w))   ! constant extrap outside of [a(1), a(N)]
+
+    end function weight
 
 end module gridded_met_forcing_module

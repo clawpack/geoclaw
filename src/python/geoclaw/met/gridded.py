@@ -14,6 +14,7 @@ bytes are byte-for-byte identical.  ``write_data`` reuses
 """
 
 from pathlib import Path
+import warnings
 
 import numpy as np
 
@@ -32,7 +33,7 @@ class GriddedMetForcing(CheckedSettings):
     """
 
     __slots__ = ('meta', 'scaling', 'storm_time_scale', 'crop_extent',
-                 'ramp_width', 'x_shift', 'y_shift',
+                 'ramp_width', 'x_shift', 'y_shift', 'spatial_interp',
                  'met_x_name', 'met_y_name', 'met_time_name', 'met_lon_wrap',
                  'met_y_increasing', 'met_fill_value', 'met_fill_action',
                  'met_time_offset', 'met_variable_map')
@@ -46,6 +47,16 @@ class GriddedMetForcing(CheckedSettings):
         "nws13": {"wind_u": "m/s", "wind_v": "m/s", "pressure": "mbar"},
         "owi":   {"wind_u": "m/s", "wind_v": "m/s", "pressure": "mbar"},
     }
+
+    #: Descriptor codes for ``spatial_interp``; the Fortran reads the integer.
+    _spatial_interp_codes = {'bilinear': 1, 'legacy': 0}
+
+    def _check_spatial_interp(self, value):
+        if value not in self._spatial_interp_codes:
+            raise ValueError(
+                f"spatial_interp must be one of "
+                f"{sorted(self._spatial_interp_codes)}, not {value!r}.")
+        return value
 
     def __init__(self, meta=None):
         self.meta = meta if meta is not None else _Meta()
@@ -69,6 +80,12 @@ class GriddedMetForcing(CheckedSettings):
         # mis-registered met grid be placed onto the domain.  0 = no shift.
         self.x_shift = 0.0
         self.y_shift = 0.0
+
+        # Spatial interpolation of the data onto the GeoClaw grid:
+        # 'bilinear' (default) interpolates on the data cell that brackets
+        # each point; 'legacy' is the pre-v5.15.1 2-dx stencil, kept for one
+        # release to reproduce old results and removed in v5.16.
+        self.spatial_interp = 'bilinear'
 
         # NetCDF met-forcing metadata (populated by read_data for file_format==2)
         self.met_x_name = None
@@ -188,6 +205,11 @@ class GriddedMetForcing(CheckedSettings):
                                 data_file.readline().partition("#")[0].rstrip())
             self.y_shift = float(
                                 data_file.readline().partition("#")[0].rstrip())
+            _code = int(data_file.readline().partition("#")[0])
+            _names = {c: n for n, c in self._spatial_interp_codes.items()}
+            if _code not in _names:
+                raise ValueError(f"{path}: unknown spatial interp code {_code}.")
+            self.spatial_interp = _names[_code]
             data_file.readline()  # "# Format Data Information"
 
             if self.file_format == 1:
@@ -296,6 +318,13 @@ class GriddedMetForcing(CheckedSettings):
                     f"{self.crop_extent!r}")
             crop_str = ' '.join(repr(float(v)) for v in self.crop_extent)
 
+        if self.spatial_interp == 'legacy':
+            warnings.warn(
+                "spatial_interp='legacy' selects the pre-v5.15.1 2-dx "
+                "interpolation stencil, which smooths the forcing; it is "
+                "deprecated and will be removed in v5.16.",
+                FutureWarning, stacklevel=2)
+
         path = Path(path)
         with path.open("w") as data_file:
             # Write header
@@ -316,6 +345,7 @@ class GriddedMetForcing(CheckedSettings):
             data_file.write(f"{str(self.storm_time_scale).ljust(20)} # Storm time scale (>1 slower, <1 faster)\n")
             data_file.write(f"{str(self.x_shift).ljust(20)} # Met x_shift (domain = file + shift)\n")
             data_file.write(f"{str(self.y_shift).ljust(20)} # Met y_shift (domain = file + shift)\n")
+            data_file.write(f"{str(self._spatial_interp_codes[self.spatial_interp]).ljust(20)} # Spatial interp (1 bilinear, 0 legacy)\n")
             data_file.write("# Format Data Information\n")
             if file_format == 1:
                 # Check number of file paths
