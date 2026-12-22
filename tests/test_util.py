@@ -5,7 +5,7 @@ import os.path
 import shutil
 import tempfile
 import pytest
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import numpy as np
 
@@ -342,3 +342,118 @@ class TestFetchNoaaTideData:
         for url in requested:
             assert 'begin_date=19921211+00%3A00' in url
             assert 'end_date=19921211+01%3A00' in url
+
+
+@pytest.mark.python
+class TestFetchNoaaTideDataRetry:
+    """Retry behaviour of fetch_noaa_tide_data against a throttling server."""
+
+    station = '1234567'
+    begin_date = datetime.datetime(2000, 10, 30, 12, 0)
+    end_date = datetime.datetime(2000, 10, 30, 12, 6)
+
+    water_level = ('Date Time, Water Level, Sigma, O or I (for verified), F, '
+                   'R, L, Quality\n'
+                   '2000-10-30 12:00,1.001,0.001,0,0,0,0,v\n'
+                   '2000-10-30 12:06,1.002,0.002,0,0,0,0,v\n')
+    predictions = ('Date Time, Prediction\n'
+                   '2000-10-30 12:00,1.101\n'
+                   '2000-10-30 12:06,1.102\n')
+
+    def _install(self, monkeypatch, failures, tmp_path):
+        """Fail every request `failures` times over, then serve real data.
+
+        *failures* is a list of exceptions to raise, consumed in order.
+        Returns (attempts, sleeps) which fill in as the call proceeds.
+        """
+        attempts = []
+        sleeps = []
+        pending = list(failures)
+
+        def mock_urlopen(url, timeout=None):
+            attempts.append(url)
+            if pending:
+                raise pending.pop(0)
+
+            class MockResponse:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    pass
+
+                def read(inner):
+                    body = (self.water_level if 'product=water_level' in url
+                            else self.predictions)
+                    return body.encode('utf-8')
+
+            return MockResponse()
+
+        monkeypatch.setattr(util, 'urlopen', mock_urlopen)
+        monkeypatch.setattr(util.time, 'sleep', lambda s: sleeps.append(s))
+        return attempts, sleeps
+
+    def _fetch(self, tmp_path, **kwargs):
+        return fetch_noaa_tide_data(self.station, self.begin_date,
+                                    self.end_date,
+                                    cache_dir=str(tmp_path), verbose=False,
+                                    **kwargs)
+
+    @staticmethod
+    def _http_error(code, retry_after=None):
+        import email.message
+        headers = email.message.Message()
+        if retry_after is not None:
+            headers['Retry-After'] = str(retry_after)
+        return HTTPError('http://example', code, 'throttled', headers, None)
+
+    def test_retries_403_then_succeeds(self, monkeypatch, tmp_path):
+        # CO-OPS throttles with 403, so this must not be read as "forbidden".
+        failures = [self._http_error(403), self._http_error(403)]
+        attempts, sleeps = self._install(monkeypatch, failures, tmp_path)
+        date_time, water_level, prediction = self._fetch(tmp_path, backoff=1.0)
+        assert len(attempts) == 4            # 2 failed + water_level + predictions
+        assert sleeps == [1.0, 2.0]          # doubling
+        np.testing.assert_equal(water_level, [1.001, 1.002])
+        np.testing.assert_equal(prediction, [1.101, 1.102])
+
+    def test_gives_up_after_the_last_retry(self, monkeypatch, tmp_path):
+        failures = [self._http_error(429) for _ in range(10)]
+        attempts, sleeps = self._install(monkeypatch, failures, tmp_path)
+        self._fetch(tmp_path, retries=2, backoff=1.0)
+        # 3 attempts per product (1 + 2 retries), both products attempted
+        assert len(attempts) == 6
+        assert sleeps == [1.0, 2.0, 1.0, 2.0]
+
+    def test_does_not_retry_a_404(self, monkeypatch, tmp_path):
+        failures = [self._http_error(404) for _ in range(10)]
+        attempts, sleeps = self._install(monkeypatch, failures, tmp_path)
+        self._fetch(tmp_path)
+        assert len(attempts) == 2            # one per product, no retry
+        assert sleeps == []
+
+    def test_retry_after_header_wins_when_longer(self, monkeypatch, tmp_path):
+        failures = [self._http_error(503, retry_after=7)]
+        attempts, sleeps = self._install(monkeypatch, failures, tmp_path)
+        self._fetch(tmp_path, backoff=1.0)
+        assert sleeps == [7.0]
+
+    def test_retry_after_is_capped(self, monkeypatch, tmp_path):
+        failures = [self._http_error(503, retry_after=99999)]
+        attempts, sleeps = self._install(monkeypatch, failures, tmp_path)
+        self._fetch(tmp_path, backoff=1.0)
+        assert sleeps == [util.MAX_RETRY_WAIT]
+
+    def test_retries_zero_disables_retrying(self, monkeypatch, tmp_path):
+        failures = [self._http_error(503) for _ in range(10)]
+        attempts, sleeps = self._install(monkeypatch, failures, tmp_path)
+        self._fetch(tmp_path, retries=0)
+        assert len(attempts) == 2
+        assert sleeps == []
+
+    def test_transport_errors_are_retried(self, monkeypatch, tmp_path):
+        failures = [URLError('connection reset')]
+        attempts, sleeps = self._install(monkeypatch, failures, tmp_path)
+        _, water_level, _ = self._fetch(tmp_path, backoff=1.0)
+        assert len(attempts) == 3
+        np.testing.assert_equal(water_level, [1.001, 1.002])

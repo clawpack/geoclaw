@@ -22,11 +22,41 @@ import datetime
 import io
 import os
 import os.path
+import time
 import warnings
 
 import numpy
 from urllib.parse import urlencode
 from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+
+# Status codes worth trying again.  CO-OPS rate-limits sustained use with 403
+# rather than the more usual 429, so a plain "403 means forbidden, give up"
+# rule turns throttling into a permanent-looking failure.
+RETRY_STATUS_CODES = frozenset([403, 429, 500, 502, 503, 504])
+
+# Longest a single back-off wait may grow to, in seconds.  Caps both the
+# doubling and anything a Retry-After header asks for.
+MAX_RETRY_WAIT = 60.0
+
+def _retry_after_seconds(error):
+    """Seconds requested by a Retry-After header, or None.
+
+    The header is either a number of seconds or an HTTP date; only the
+    numeric form is honoured here, since the date form needs clock agreement
+    with the server to mean anything.
+    """
+    header = getattr(error, 'headers', None)
+    if header is None:
+        return None
+    value = header.get('Retry-After')
+    if value is None:
+        return None
+    try:
+        return max(float(value), 0.0)
+    except (TypeError, ValueError):
+        return None
+
 
 # ==============================================================================
 #  Constants
@@ -446,7 +476,8 @@ def _align_to_step(begin, end, step):
 
 def fetch_noaa_tide_data(station, begin_date, end_date, time_zone='GMT',
                          datum='STND', units='metric', cache_dir=None,
-                         verbose=True, product='water_level', timeout=30):
+                         verbose=True, product='water_level', timeout=30,
+                         retries=4, backoff=1.0):
     """Fetch water levels and tide predictions at given NOAA tide station.
 
     The data is returned between the specified begin and end dates/times in
@@ -483,6 +514,11 @@ def fetch_noaa_tide_data(station, begin_date, end_date, time_zone='GMT',
       - timeout (float): seconds to wait on each NOAA request before giving
         up, so an unreachable network (e.g. an HPC compute node) fails
         instead of hanging
+      - retries (int): how many times to try a throttled or failed request
+        again before giving up.  Set to 0 to disable.
+      - backoff (float): seconds to wait before the first retry; each
+        subsequent wait doubles, capped at MAX_RETRY_WAIT.  A Retry-After
+        header from the server takes precedence when it gives a longer wait.
 
     Any failure to retrieve the water levels or the predictions (network
     error, timeout, or an error response from NOAA) is reported and that
@@ -537,19 +573,51 @@ def fetch_noaa_tide_data(station, begin_date, end_date, time_zone='GMT',
             print('Fetching {} data from NOAA for station {}'.format(
                 product, station))
         full_url = '{}?{}'.format(NOAA_API_URL, urlencode(noaa_params))
-        with urlopen(full_url, timeout=timeout) as response:
-            text = response.read().decode('utf-8')
-            with io.StringIO(text) as data:
-                # ensure that received header is correct
-                header = data.readline().strip()
-                if header != expected_header or 'Error' in text:
-                    # if not, response contains error message
-                    raise ValueError(text)
+        text = fetch_with_retry(full_url)
+        with io.StringIO(text) as data:
+            # ensure that received header is correct
+            header = data.readline().strip()
+            if header != expected_header or 'Error' in text:
+                # if not, response contains error message
+                raise ValueError(text)
 
-                # if there were no errors, then cache response
-                save_to_cache(cache_path, text)
+            # if there were no errors, then cache response
+            save_to_cache(cache_path, text)
 
-                return parse(data, col_idx, col_types, header=False)
+            return parse(data, col_idx, col_types, header=False)
+
+    def fetch_with_retry(url):
+        """Read *url*, trying again when NOAA throttles or fails.
+
+        CO-OPS answers sustained use with HTTP 403, so a single failed
+        request says nothing about whether the data exists.  Only the status
+        codes in RETRY_STATUS_CODES and transport-level errors are retried; a
+        404, or an error message in the body of an otherwise fine response,
+        is reported as is.
+        """
+        wait = backoff
+        for attempt in range(retries + 1):
+            try:
+                with urlopen(url, timeout=timeout) as response:
+                    return response.read().decode('utf-8')
+            except (HTTPError, URLError) as error:
+                retryable = (isinstance(error, URLError)
+                             and not isinstance(error, HTTPError))
+                retry_after = None
+                if isinstance(error, HTTPError):
+                    retryable = error.code in RETRY_STATUS_CODES
+                    retry_after = _retry_after_seconds(error)
+                if not retryable or attempt == retries:
+                    raise
+                delay = min(max(wait, retry_after or 0.0), MAX_RETRY_WAIT)
+                if verbose:
+                    reason = ('HTTP {}'.format(error.code)
+                              if isinstance(error, HTTPError) else error.reason)
+                    print('NOAA request failed ({}); retrying in {:.0f} s '
+                          '({} of {})'.format(reason, delay, attempt + 1,
+                                              retries))
+                time.sleep(delay)
+                wait = min(wait * 2.0, MAX_RETRY_WAIT)
 
     def get_noaa_params(product):
         noaa_date_fmt = '%Y%m%d %H:%M'
