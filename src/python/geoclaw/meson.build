@@ -12,6 +12,7 @@ python_sources = {
     'etopotools.py',
     'fgmax_tools.py',
     'fgout_tools.py',
+    'gauge_tools.py',
     'geoplot.py',
     'gridded_input.py',
     'kmltools.py',
